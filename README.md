@@ -8,13 +8,13 @@
 
 它参考 [ytb-music](https://github.com/wishworldbetter/ytb-music)（Go + MyGo 写的桌面客户端，AGPL-3.0）实现：对接 YouTube 的方式沿用它的思路，界面和播放器在 iOS 上重写。
 
-| 正在播放 | 滚动歌词 | 接下来播放 |
+| 首页 | 搜索 | 专辑 |
 | :-: | :-: | :-: |
-| <img src="docs/screenshots/nowplaying.webp" width="260" alt="正在播放"> | <img src="docs/screenshots/lyrics.webp" width="260" alt="滚动歌词"> | <img src="docs/screenshots/queue.webp" width="260" alt="接下来播放"> |
-| **搜索** | **专辑** | **歌手** |
-| <img src="docs/screenshots/search.webp" width="260" alt="搜索"> | <img src="docs/screenshots/album.webp" width="260" alt="专辑"> | <img src="docs/screenshots/artist.webp" width="260" alt="歌手"> |
+| <img src="docs/screenshots/home.webp" width="260" alt="首页"> | <img src="docs/screenshots/search.webp" width="260" alt="搜索"> | <img src="docs/screenshots/album.webp" width="260" alt="专辑"> |
+| **歌手** | **正在播放** | **滚动歌词** |
+| <img src="docs/screenshots/artist.webp" width="260" alt="歌手"> | <img src="docs/screenshots/nowplaying.webp" width="260" alt="正在播放"> | <img src="docs/screenshots/lyrics.webp" width="260" alt="滚动歌词"> |
 
-截图来自 iOS 模拟器，未登录账号。
+截图来自 iOS 模拟器，未登录账号，地区设为香港。
 
 ## 功能
 
