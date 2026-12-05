@@ -1,0 +1,202 @@
+import SwiftUI
+
+@main
+struct YTBMusicApp: App {
+    @State private var router = Router()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(Player.shared)
+                .environment(Session.shared)
+                .environment(router)
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            switch phase {
+            case .background: Player.shared.persist()
+            case .active: InnerTube.warmUp()
+            default: break
+            }
+        }
+    }
+}
+
+struct RootView: View {
+    @Environment(Router.self) private var router
+    @Environment(Player.self) private var player
+    @Namespace private var playerZoom
+
+    var body: some View {
+        @Bindable var router = router
+        TabView(selection: $router.tab) {
+            Tab("首页", systemImage: "house.fill", value: AppTab.home) {
+                HomeView()
+            }
+            Tab("资料库", systemImage: "books.vertical.fill", value: AppTab.library) {
+                LibraryView()
+            }
+            Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+                SearchView()
+            }
+        }
+        .task { await Session.shared.restore() }
+        #if DEBUG
+        .task { DebugScene.run(router: router, player: player) }
+        #endif
+        .tabBarMinimizeBehavior(.onScrollDown)
+        // Nothing playing, nothing above the tab bar.
+        .tabViewBottomAccessory(isEnabled: player.current != nil) {
+            MiniPlayer(zoom: playerZoom)
+        }
+        // The full player grows out of the small one, and shrinks back into
+        // it when pulled down.
+        .fullScreenCover(isPresented: $router.showsPlayer) {
+            NowPlayingView()
+                .navigationTransition(.zoom(sourceID: MiniPlayer.transitionID, in: playerZoom))
+        }
+        .sheet(isPresented: $router.showsSettings) {
+            SettingsView()
+        }
+        .sheet(isPresented: $router.showsLogin) {
+            LoginView()
+        }
+        // While the player shows, it presents this sheet itself.
+        .sheet(item: Binding(get: { router.showsPlayer ? nil : router.addToPlaylistTrack },
+                             set: { router.addToPlaylistTrack = $0 })) { track in
+            AddToPlaylistSheet(track: track)
+        }
+        .toasts()
+    }
+}
+
+/// What went wrong or how something went, a few seconds at the top: the
+/// player's errors, the router's toasts and the session's notices.
+struct ToastOverlay: ViewModifier {
+    @Environment(Player.self) private var player
+    @Environment(Router.self) private var router
+    @Environment(Session.self) private var session
+
+    private var message: String? { player.errorMessage ?? router.toast ?? session.notice }
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                if let message {
+                    ErrorToast(message: message) {
+                        if player.errorMessage != nil {
+                            player.errorMessage = nil
+                        } else if router.toast != nil {
+                            router.toast = nil
+                        } else {
+                            session.notice = nil
+                        }
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(duration: 0.35), value: message)
+    }
+}
+
+extension View {
+    func toasts() -> some View { modifier(ToastOverlay()) }
+}
+
+struct ErrorToast: View {
+    let message: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        Text(message)
+            .font(.footnote.weight(.medium))
+            .lineLimit(3)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .glassEffect(.regular, in: .capsule)
+            .padding(.horizontal, 20)
+            .onTapGesture(perform: dismiss)
+            .task(id: message) {
+                try? await Task.sleep(for: .seconds(4))
+                dismiss()
+            }
+    }
+}
+
+struct SettingsView: View {
+    @Environment(Player.self) private var player
+    @Environment(Session.self) private var session
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("region") private var region = Locale.current.region?.identifier ?? "US"
+
+    private var qualityNote: String {
+        guard player.quality == .high else { return "所有人都能用的 AAC 128 kbps。" }
+        guard session.isSignedIn else { return "256 kbps 需要登录 YouTube Premium 账号，未登录时用 128 kbps。" }
+        let base = switch player.hasPremium {
+        case true?: "这个账号有 Premium，播放 AAC 256 kbps。"
+        case false?: "256 kbps 只给 YouTube Music Premium 或完整版 YouTube Premium，这个账号用 128 kbps。"
+        case nil: "Premium 账号播放 AAC 256 kbps；没有 Premium 时自动用 128 kbps。"
+        }
+        guard let issue = player.lastPremiumIssue else { return base }
+        return base + "\n最近一次没拿到 256k：\(issue)"
+    }
+
+    private let regions: [(String, String)] = [
+        ("JP", "日本"), ("US", "美国"), ("HK", "香港"), ("TW", "台湾"),
+        ("KR", "韩国"), ("SG", "新加坡"), ("GB", "英国"),
+    ]
+
+    var body: some View {
+        @Bindable var player = player
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("曲库地区", selection: $region) {
+                        ForEach(regions, id: \.0) { Text($0.1).tag($0.0) }
+                        if !regions.contains(where: { $0.0 == region }) {
+                            Text(region).tag(region)
+                        }
+                    }
+                } footer: {
+                    Text("首页推荐、排行和能播放的歌曲随地区不同。")
+                }
+                .onChange(of: region) {
+                    NotificationCenter.default.post(name: .catalogChanged, object: nil)
+                }
+                Section {
+                    Picker("音质", selection: $player.quality) {
+                        ForEach(AudioQuality.allCases) { Text($0.label).tag($0) }
+                    }
+                } footer: {
+                    Text(qualityNote)
+                }
+                Section {
+                    Toggle("音量均衡", isOn: $player.normalizeVolume)
+                } footer: {
+                    Text("按 YouTube 测得的响度，把偏响的歌调低到同一水平。")
+                }
+                if session.isSignedIn {
+                    Section {
+                        Toggle("同步播放记录", isOn: $player.reportsPlays)
+                    } footer: {
+                        Text("把在这里听的歌记进 YouTube 账号的播放记录，推荐会更懂你。")
+                    }
+                }
+                Section {
+                    LabeledContent("歌词", value: "LRCLib · YouTube Music")
+                    LabeledContent("许可证", value: "AGPL-3.0")
+                    Link("源代码", destination: URL(string: "https://github.com/shaun17/YTBMusic")!)
+                } footer: {
+                    Text("本应用以 AGPL-3.0 开源，参考 ytb-music（AGPL-3.0）实现。256k 音轨的地址用 yt-dlp/ejs（Unlicense，内含 meriyah、astring）解出。本应用与 YouTube、Google 无关，音乐版权归各权利人所有。")
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,10 @@
+build/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+
+# Logo drafts stay local: only the final logo is kept
+Design/*
+!Design/logo/
+Design/logo/*
+!Design/logo/ytb-music-gramophone-floral-crest.png

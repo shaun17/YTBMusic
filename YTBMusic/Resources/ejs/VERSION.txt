@@ -1,0 +1,4 @@
+yt-dlp/ejs, built from main at commit 6ff3d80 (2026-12-05), after release 0.8.0:
+YouTube's current player needs the unreleased "prototype helper" (#81).
+Rebuild with: python hatch_build.py (pnpm + esbuild), copy dist/yt.solver.core.js and dist/yt.solver.lib.min.js here.
+Licenses: ejs (Unlicense), meriyah (ISC), astring (MIT); notices are kept in the files' headers.
