@@ -130,6 +130,9 @@ struct ArtworkView: View {
                     if hit !== image { withAnimation(.easeInOut(duration: 0.35)) { image = hit } }
                     return
                 }
+                // The last picture is another song's or album's: it doesn't
+                // stand in for this one while it comes.
+                if image != nil { withAnimation(.easeInOut(duration: 0.2)) { image = nil } }
                 guard let loaded = await ImageLoader.shared.image(for: url) else { return }
                 withAnimation(.easeInOut(duration: image == nil ? 0.2 : 0.35)) { image = loaded }
             }
