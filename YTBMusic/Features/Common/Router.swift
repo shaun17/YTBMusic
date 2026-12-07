@@ -4,6 +4,8 @@ enum Route: Hashable {
     case album(String)
     case artist(String)
     case playlist(String)
+    /// The songs the home page leads with.
+    case quickPicks([Track])
 
     init?(_ item: MusicItem) {
         switch item {
@@ -57,6 +59,7 @@ extension View {
             case .album(let id): AlbumView(id: id)
             case .artist(let id): ArtistView(id: id)
             case .playlist(let id): PlaylistView(id: id)
+            case .quickPicks(let tracks): QuickPicksView(tracks: tracks)
             }
         }
     }

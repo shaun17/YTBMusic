@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		185ED3642FD064AC21803764 /* HomeHighlights.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F46BDB241A450225ABC9394 /* HomeHighlights.swift */; };
 		1C77A5E1907FE3E53EAC51CF /* DetailViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74E3370B83EA8CC0786B9D86 /* DetailViews.swift */; };
 		26BD792A0F24D2C6F66DD508 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485C1F0F66FE385B03FD476F /* LibraryView.swift */; };
 		29896AFFCF468DCD2D2A98D8 /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B293F5F309807359A6649CD7 /* LoginView.swift */; };
@@ -56,6 +57,7 @@
 		66DA534F42E9D6D0BD92555A /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
 		6D26B91BAC7A687B6114CCC1 /* Player.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Player.swift; sourceTree = "<group>"; };
 		6EBB8D347D74FDE61C86A715 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
+		6F46BDB241A450225ABC9394 /* HomeHighlights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeHighlights.swift; sourceTree = "<group>"; };
 		7119DFC7EDC0FD7E6CE55D43 /* Auth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Auth.swift; sourceTree = "<group>"; };
 		74E3370B83EA8CC0786B9D86 /* DetailViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailViews.swift; sourceTree = "<group>"; };
 		761328384ACDC8CF4CA407FD /* JSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSON.swift; sourceTree = "<group>"; };
@@ -200,6 +202,7 @@
 		923C62513259C667D7ABE1BF /* Home */ = {
 			isa = PBXGroup;
 			children = (
+				6F46BDB241A450225ABC9394 /* HomeHighlights.swift */,
 				F9DCD602457B589369AE1264 /* HomeView.swift */,
 			);
 			path = Home;
@@ -340,6 +343,7 @@
 				9C6E50DE542EBBFC5C4420CA /* Cipher.swift in Sources */,
 				7F2030717B1DA552521D3FAE /* DebugScene.swift in Sources */,
 				1C77A5E1907FE3E53EAC51CF /* DetailViews.swift in Sources */,
+				185ED3642FD064AC21803764 /* HomeHighlights.swift in Sources */,
 				70C5E0373063C3227B273E9A /* HomeView.swift in Sources */,
 				AFF57A43905773A293EB2530 /* ImageLoader.swift in Sources */,
 				3768D2352932BD42C3B7DF7C /* InnerTube.swift in Sources */,
