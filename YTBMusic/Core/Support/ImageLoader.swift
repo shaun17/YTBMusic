@@ -22,6 +22,15 @@ actor ImageLoader {
         memory.object(forKey: url as NSURL)
     }
 
+    /// A picture's bytes, through the same cache on disk, not kept decoded:
+    /// for looking at, not showing.
+    nonisolated func data(for url: URL) async -> Data? {
+        guard let (data, resp) = try? await session.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode ?? 200 == 200
+        else { return nil }
+        return data
+    }
+
     func image(for url: URL) async -> UIImage? {
         if let img = memory.object(forKey: url as NSURL) { return img }
         if let task = inFlight[url] { return await task.value }

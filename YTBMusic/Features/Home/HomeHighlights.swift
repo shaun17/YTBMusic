@@ -1,159 +1,24 @@
+import ImageIO
 import SwiftUI
+import Vision
 
-/// Today's date as the page words it: "12月7日 星期一".
-private func today() -> String {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "zh_CN")
-    f.dateFormat = "M月d日 EEEE"
-    return f.string(from: .now)
-}
-
-/// Who sings the first few of the songs, and how many there are.
-private func artistsLine(_ tracks: [Track]) -> String {
-    var names: [String] = []
-    for t in tracks {
-        for a in t.artists where !a.name.isEmpty && !names.contains(a.name) {
-            names.append(a.name)
-        }
-        if names.count >= 3 { break }
-    }
-    let lead = names.prefix(3).joined(separator: "、")
-    return lead.isEmpty ? "\(tracks.count) 首" : "\(lead) 等 \(tracks.count) 首"
-}
-
-// MARK: - Quick picks
-
-/// The songs the home page leads with, on their first cover's colors, its
-/// cover and the next two fanned at the side. Tap for the list; the button
-/// plays them all.
-struct QuickPicksCard: View {
-    let tracks: [Track]
-
-    @Environment(Player.self) private var player
-
-    var body: some View {
-        NavigationLink(value: Route.quickPicks(tracks)) {
-            ZStack(alignment: .topLeading) {
-                backdrop
-                HStack(alignment: .top, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(today())
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.75))
-                        Text("快速精选")
-                            .font(.system(size: 30, weight: .heavy))
-                            .tracking(-0.5)
-                        Text(artistsLine(tracks))
-                            .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 12)
-                    covers
-                }
-                .padding(20)
-            }
-            .foregroundStyle(.white)
-            .frame(height: 200)
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        // Over the card, not in it: its tap plays rather than opens.
-        .overlay(alignment: .bottomLeading) {
-            Button {
-                player.play(tracks)
-            } label: {
-                Label("播放", systemImage: "play.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 9)
-                    .background(.white, in: Capsule())
-                    .foregroundStyle(.black)
-            }
-            .buttonStyle(.plain)
-            .padding(20)
-        }
-        .padding(.horizontal)
-    }
-
-    /// The first cover, blurred into the card's colors, darker where the
-    /// words go.
-    private var backdrop: some View {
-        ZStack {
-            Color(white: 0.25)
-            ArtworkView(url: tracks.first?.artwork(200), cornerRadius: 0)
-                .scaleEffect(1.8)
-                .blur(radius: 40)
-            LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0.15)], startPoint: .leading, endPoint: .trailing)
-        }
-    }
-
-    private var covers: some View {
-        ZStack {
-            ForEach(Array(tracks.prefix(3).enumerated().reversed()), id: \.offset) { i, t in
-                ArtworkView(url: t.artwork(400), cornerRadius: 8)
-                    .frame(width: 104, height: 104)
-                    .shadow(color: .black.opacity(0.3), radius: 10, y: 6)
-                    .scaleEffect(1 - CGFloat(i) * 0.08)
-                    .rotationEffect(.degrees(Double(i) * -7), anchor: .bottom)
-                    .offset(x: CGFloat(i) * -18)
-            }
-        }
-        .frame(width: 140, alignment: .trailing)
-        .padding(.top, 4)
-    }
-}
-
-/// The quick picks a row each, to play from any of them.
-struct QuickPicksView: View {
-    let tracks: [Track]
-
-    @Environment(Player.self) private var player
-
-    var body: some View {
-        List {
-            DetailHeader(
-                artwork: tracks.first?.artwork(600),
-                title: "快速精选",
-                subtitle: "\(today()) · \(artistsLine(tracks))",
-                description: nil,
-                canPlay: !tracks.isEmpty,
-                play: { player.play(tracks) },
-                shuffle: { player.shuffle(tracks) }
-            ) {
-                EmptyView()
-            }
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets())
-
-            ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
-                TrackRow(track: t) { player.play(tracks, at: i) }
-            }
-        }
-        .listStyle(.plain)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-// MARK: - Charts
-
-/// The region's charts, two to a column, paged sideways; each opens as a
-/// playlist.
-struct ChartsShelf: View {
+/// Moods or genres, as tall cards paged sideways: one tapped plays at
+/// once, and goes on as long as it is listened to.
+struct StationsShelf: View {
+    let title: String
+    let channels: [Channel]
     let model: HomeModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("排行榜")
+            Text(title)
                 .font(.title3.bold())
                 .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHGrid(rows: Array(repeating: GridItem(.fixed(ChartCard.height), spacing: 14), count: min(2, model.charts.count)), spacing: 16) {
-                    ForEach(model.charts) { chart in
-                        ChartCard(chart: chart, top: model.chartTops[chart.id])
-                            .containerRelativeFrame(.horizontal) { w, _ in w * 0.86 }
-                            .task { await model.loadTop(of: chart) }
+                LazyHStack(spacing: 12) {
+                    ForEach(channels) { channel in
+                        StationCard(channel: channel, cover: model.channelCovers[channel.id])
+                            .task { await model.loadCover(of: channel) }
                     }
                 }
                 .scrollTargetLayout()
@@ -164,61 +29,232 @@ struct ChartsShelf: View {
     }
 }
 
-/// A chart: its cover, its name, and its first three songs.
-struct ChartCard: View {
-    let chart: PlaylistItem
-    /// Nil while they come.
-    let top: [Track]?
+/// A channel's picture: one of its playlists' covers, and the part of it
+/// between the words on it, as shares of its height and width. Nearly every
+/// cover carries its playlist's title, across the middle, along the foot or
+/// down a side, and often an artist's name small in a corner; a card shows
+/// the part between them, the words below under its blurred foot.
+struct StationCover: Equatable, Sendable {
+    /// The cover as the playlist gives it.
+    var pic: String?
+    /// The cover at the size the card shows it.
+    var url: URL?
+    var top = 0.0, bottom = 1.0, left = 0.0, right = 1.0
+    /// Words were found large somewhere on it: a cover they were found
+    /// nowhere on has more likely had its title missed than none.
+    var titled = false
 
-    static let height: CGFloat = 88
+    static let none = StationCover()
 
-    var body: some View {
-        NavigationLink(value: Route.playlist(chart.id)) {
-            HStack(spacing: 12) {
-                ArtworkView(url: Artwork.url(chart.thumbnail, size: 240), cornerRadius: 6)
-                    .frame(width: Self.height, height: Self.height)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(chart.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    if let top, top.isEmpty {
-                        Text(chart.subtitle ?? "")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    } else {
-                        ForEach(0..<3, id: \.self) { i in
-                            line(i, top?[safe: i])
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+    /// The cover's side, and where on it the card's top left corner goes,
+    /// in points, for the part between its words to fill a card of size:
+    /// the words below it under the card's blurred foot, at most twice the
+    /// card's height.
+    func layout(_ size: CGSize) -> (side: CGFloat, x: CGFloat, y: CGFloat) {
+        let side = min(size.height * 2, zoom(size) * size.height)
+        let w = size.width / side
+        let x = min(max(min(max(0.5 - w / 2, left), right - w), 0), 1 - w)
+        return (side, x * side, min(top, 1 - size.height / side) * side)
     }
 
-    /// A placeholder until the song comes.
-    private func line(_ i: Int, _ t: Track?) -> some View {
-        HStack(spacing: 8) {
-            Text("\(i + 1)")
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 10, alignment: .leading)
-            if let t {
-                Text("\(Text(t.title).fontWeight(.medium))  \(Text(t.artistLine).foregroundStyle(.secondary))")
-                    .font(.caption)
-                    .lineLimit(1)
-            } else {
-                Text("一首排行榜上的歌 · 歌手")
-                    .font(.caption)
-                    .redacted(reason: .placeholder)
-            }
+    /// How much taller than a card of size the cover is shown for that.
+    func zoom(_ size: CGSize) -> CGFloat {
+        max(1, 1 / (1 - top), 0.85 / max(bottom - top, 0.01),
+            size.width / size.height / max(right - left, 0.01))
+    }
+
+    /// The cover, read for its words; nil when it doesn't come.
+    static func read(_ pic: String) async -> StationCover? {
+        guard let url = Artwork.url(pic, size: 800), let data = await ImageLoader.shared.data(for: url) else { return nil }
+        guard var cover = await Task.detached(priority: .utility, operation: { blank(data) }).value else { return nil }
+        cover.pic = pic
+        cover.url = url
+        return cover
+    }
+
+    /// The widest stretches of the picture between its rows of words, and
+    /// between its columns.
+    nonisolated private static func blank(_ data: Data) -> StationCover? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 512,
+              ] as CFDictionary)
+        else { return nil }
+        // The careful reading finds pale words on pale photos; the regions
+        // catch what it can't read.
+        let reading = VNRecognizeTextRequest()
+        reading.recognitionLevel = .accurate
+        reading.usesLanguageCorrection = false
+        reading.automaticallyDetectsLanguage = true
+        let regions = VNDetectTextRectanglesRequest()
+        try? VNImageRequestHandler(cgImage: cg).perform([reading, regions])
+        let rows = (reading.results ?? []).filter { $0.confidence > 0.3 }.map(\.boundingBox)
+            + (regions.results ?? []).map(\.boundingBox)
+        // Words down a side read across with the picture on its side: from
+        // its left, its rows are the cover's columns. One wider than a
+        // column of words is the picture taken for them.
+        let turned = VNDetectTextRectanglesRequest()
+        try? VNImageRequestHandler(cgImage: cg, orientation: .left).perform([turned])
+        let columns = (turned.results ?? []).map(\.boundingBox).filter { $0.height <= 0.4 }
+
+        var cover = StationCover()
+        // Vision's boxes run from the bottom up.
+        (cover.top, cover.bottom) = widestGap(rows.map { (1 - $0.maxY, 1 - $0.minY) })
+        (cover.left, cover.right) = widestGap(columns.map { ($0.minY, $0.maxY) })
+        cover.titled = rows.contains { $0.height >= 0.06 }
+        return cover
+    }
+
+    /// The widest stretch of 0...1 that none of spans cross, a little clear
+    /// of those either side.
+    nonisolated private static func widestGap(_ spans: [(Double, Double)]) -> (Double, Double) {
+        var gap = (0.0, 0.0), edge = 0.0
+        for (start, end) in spans.sorted(by: { $0.0 < $1.0 }) {
+            if start - edge > gap.1 - gap.0 { gap = (edge, start) }
+            edge = max(edge, end)
         }
+        if 1 - edge > gap.1 - gap.0 { gap = (edge, 1) }
+        return (gap.0 > 0 ? min(gap.0 + 0.01, gap.1) : 0, gap.1 < 1 ? max(gap.1 - 0.01, gap.0) : 1)
     }
 }
 
-private extension Array {
-    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+/// A channel as one of its playlists' covers, the whole card of it: its
+/// lower part blurs, more the lower, into the channel's color, where its
+/// name stands, by a glass button that plays it, spins while it starts,
+/// and waves while it plays; not over the faces most covers are of. Till
+/// the cover comes, a mesh of the channel's color.
+struct StationCard: View {
+    let channel: Channel
+    /// Nil while it is chosen.
+    let cover: StationCover?
+
+    @Environment(Player.self) private var player
+    @State private var image: UIImage?
+
+    static let size = CGSize(width: 156, height: 208)
+    private static let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
+    private var url: URL? { cover?.url }
+    private var starting: Bool { player.startingChannel == channel }
+    private var on: Bool { player.station == .channel(channel) }
+
+    var body: some View {
+        Button {
+            player.startChannel(channel)
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                channel.mesh
+                if let image {
+                    picture(image)
+                    // The same picture, blurred in from about the middle down.
+                    picture(image)
+                        .blur(radius: 16, opaque: true)
+                        .mask {
+                            LinearGradient(stops: [.init(color: .clear, location: 0.46), .init(color: .black, location: 0.76)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                        .transition(.opacity)
+                }
+                LinearGradient(stops: [.init(color: .clear, location: 0.5), .init(color: channel.shade.opacity(0.85), location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+                HStack(alignment: .bottom, spacing: 6) {
+                    // A long name smaller, still in two lines.
+                    Text(channel.title)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    button
+                }
+                .padding(12)
+            }
+            .frame(width: Self.size.width, height: Self.size.height)
+            .clipShape(Self.shape)
+            .contentShape(Self.shape)
+        }
+        .buttonStyle(.plain)
+        .sensoryFeedback(.impact(weight: .light), trigger: starting) { _, now in now }
+        .animation(.easeInOut(duration: 0.35), value: image)
+        .animation(.easeInOut(duration: 0.2), value: starting)
+        .animation(.easeInOut(duration: 0.2), value: on)
+        .task(id: url) {
+            guard let url else { return }
+            image = ImageLoader.shared.cached(url)
+            if image == nil { image = await ImageLoader.shared.image(for: url) }
+        }
+    }
+
+    /// The part of the cover between its words, filling the card.
+    private func picture(_ image: UIImage) -> some View {
+        let at = (cover ?? .none).layout(Self.size)
+        return Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .frame(width: at.side, height: at.side)
+            .offset(x: -at.x, y: -at.y)
+            .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
+            .clipped()
+    }
+
+    /// Play; a spinner while it starts; a wave while it plays.
+    private var button: some View {
+        ZStack {
+            if starting {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+            } else if on {
+                Image(systemName: "waveform")
+                    .font(.footnote.weight(.bold))
+                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+            } else {
+                Image(systemName: "play.fill")
+                    .font(.footnote.weight(.bold))
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(width: 34, height: 34)
+        .glassEffect(.regular, in: .circle)
+    }
+}
+
+extension Channel {
+    /// Its color as hue, saturation and brightness: YouTube's, mostly pale,
+    /// deepened to carry white type; a grey stays a grey, and a yellow,
+    /// which goes olive deepened, goes amber.
+    private var hsb: (h: Double, s: Double, b: Double) {
+        guard let color else { return (0.62, 0.3, 0.45) }
+        let ui = UIColor(red: CGFloat(color >> 16 & 0xFF) / 255, green: CGFloat(color >> 8 & 0xFF) / 255, blue: CGFloat(color & 0xFF) / 255, alpha: 1)
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        if s < 0.12 { return (h, s, 0.42) }
+        if (0.1..<0.2).contains(h) { return (0.09, 0.75, 0.66) }
+        return (h, min(0.8, max(0.55, s)), 0.6)
+    }
+
+    /// Its color, deepened, for what goes under white type.
+    var shade: Color {
+        let c = hsb
+        return Color(hue: c.h, saturation: c.s, brightness: c.b * 0.5)
+    }
+
+    /// Its color as a mesh: the hue a little either way, lighter at the top
+    /// left, deeper at the bottom right.
+    var mesh: some View {
+        let c = hsb
+        func tone(_ dh: Double, _ db: Double) -> Color {
+            Color(hue: (c.h + dh + 1).truncatingRemainder(dividingBy: 1), saturation: c.s, brightness: min(1, c.b * db))
+        }
+        return MeshGradient(width: 3, height: 3, points: [
+            [0, 0], [0.5, 0], [1, 0],
+            [0, 0.5], [0.55, 0.45], [1, 0.5],
+            [0, 1], [0.5, 1], [1, 1],
+        ], colors: [
+            tone(-0.03, 1.25), tone(0, 1.1), tone(0.04, 0.95),
+            tone(-0.02, 1.05), tone(0.02, 0.9), tone(0.05, 0.75),
+            tone(0, 0.8), tone(0.03, 0.65), tone(0.06, 0.5),
+        ])
+    }
 }
