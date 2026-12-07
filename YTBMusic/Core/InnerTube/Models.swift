@@ -193,6 +193,22 @@ struct ArtistPage: Sendable {
     var shelves: [Shelf]
     /// Whether the signed-in listener follows them, when YouTube says.
     var subscribed: Bool?
+    /// Their songs shuffled without end, as the page's own buttons play.
+    var shuffle: Mix?
+    /// Their radio: their songs among others' like them, without end.
+    var radio: Mix?
+}
+
+/// A list YouTube Music makes as it plays, without end, from a page's
+/// button: an artist's shuffle or radio.
+struct Mix: Hashable, Sendable {
+    enum Kind: Hashable, Sendable { case shuffle, radio }
+
+    var kind: Kind
+    var playlistID: String
+    /// The song it starts on, when the button names one.
+    var videoID: String?
+    var params: String?
 }
 
 struct SearchPage: Sendable {

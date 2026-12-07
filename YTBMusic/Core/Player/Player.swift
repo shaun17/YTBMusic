@@ -39,6 +39,8 @@ final class Player {
         case radio(Track)
         /// A mood or a genre: a few songs of one of its playlists after another.
         case channel(Channel)
+        /// An artist's shuffle or radio, by the artist's name.
+        case artist(String, Mix)
         /// Songs like the last of a list that ran out.
         case autoplay(Track)
 
@@ -46,6 +48,7 @@ final class Player {
         var label: String {
             switch self {
             case .radio, .channel: "电台"
+            case .artist(_, let mix): mix.kind == .shuffle ? "随机播放" : "电台"
             case .autoplay: "自动播放"
             }
         }
@@ -54,6 +57,7 @@ final class Player {
             switch self {
             case .radio(let t): t.title
             case .channel(let c): c.title
+            case .artist(let name, _): name
             case .autoplay(let t): "与「\(t.title)」相似"
             }
         }
@@ -69,8 +73,8 @@ final class Player {
     }
     /// Where autoplay's songs start in the queue.
     private var autoplayFrom = 0
-    /// The channel whose first songs are on their way, to show it so.
-    private(set) var startingChannel: Channel?
+    /// The channel or artist's mix whose first songs are on their way, to show it so.
+    private(set) var startingStation: Station?
     /// The station has nothing more to give.
     private var stationEnded = false
     /// An album or a playlist played to its end goes on with songs like
@@ -229,29 +233,44 @@ final class Player {
     /// Plays a mood or a genre: a few songs of one of its playlists, then
     /// of another, without end. What plays goes on till its songs come.
     func startChannel(_ channel: Channel) {
-        if station == .channel(channel), current != nil {
+        begin(.channel(channel))
+    }
+
+    /// Plays an artist's shuffle or radio, without end. What plays goes on
+    /// till its songs come.
+    func startMix(_ mix: Mix, of artist: String) {
+        begin(.artist(artist, mix))
+    }
+
+    /// Plays a station whose first songs are fetched before any plays; the
+    /// one playing already goes on, or on from where it paused.
+    private func begin(_ station: Station) {
+        if self.station == station, current != nil {
             if !isPlaying { resume() }
             return
         }
-        startingChannel = channel
+        startingStation = station
         Task {
             var batch: Batch?
-            // A playlist that plays nothing here: another, a few times.
+            // Nothing playable: a channel's next playlist, or the same list
+            // asked again, a few times.
             for _ in 0..<3 where (batch?.tracks.isEmpty ?? true) {
-                guard let b = try? await Self.batch(.channel(channel), token: nil, playlists: batch?.playlists ?? []) else { break }
+                guard let b = try? await Self.batch(station, token: nil, playlists: batch?.playlists ?? []) else { break }
                 batch = b
             }
-            guard startingChannel == channel else { return }
-            startingChannel = nil
+            guard startingStation == station else { return }
+            startingStation = nil
             guard let batch, !batch.tracks.isEmpty else {
-                errorMessage = "「\(channel.title)」暂时放不了，请稍后再试"
+                errorMessage = "「\(station.name)」暂时放不了，请稍后再试"
                 return
             }
             stopStation()
             queue = batch.tracks
             index = 0
-            station = .channel(channel)
+            self.station = station
             channelPlaylists = batch.playlists
+            radioToken = batch.token
+            stationEnded = batch.ended
             load(autoplay: true)
         }
     }
@@ -627,7 +646,7 @@ final class Player {
         radioTask?.cancel()
         radioTask = nil
         station = nil
-        startingChannel = nil
+        startingStation = nil
         stationEnded = false
         radioToken = nil
         channelPlaylists = []
@@ -698,6 +717,9 @@ final class Player {
         case .radio(let seed), .autoplay(let seed):
             let (tracks, next) = try await YTMusic.radio(from: seed.id, token: token)
             return Batch(tracks: tracks, token: next, playlists: [], ended: next == nil)
+        case .artist(_, let mix):
+            let (tracks, next) = try await YTMusic.mix(mix, token: token)
+            return Batch(tracks: tracks.filter { !$0.unplayable }, token: next, playlists: [], ended: next == nil)
         case .channel(let channel):
             var left = playlists
             // All played from: round again, in another order.

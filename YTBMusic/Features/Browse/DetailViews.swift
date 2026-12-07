@@ -284,20 +284,36 @@ struct ArtistView: View {
                     .foregroundStyle(.white)
                     .padding()
                 }
+            // As on YouTube Music: their songs shuffled, and their radio,
+            // both without end; the top songs and a radio of the first of
+            // them when the page names neither.
             HStack(spacing: 12) {
                 Button {
-                    player.play(page.topSongs)
+                    if let mix = page.shuffle {
+                        player.startMix(mix, of: page.artist.name)
+                    } else {
+                        player.play(page.topSongs)
+                    }
                 } label: {
-                    Label("播放", systemImage: "play.fill").frame(maxWidth: .infinity)
+                    mixLabel(page.shuffle, of: page.artist.name,
+                             "播放", icon: page.shuffle == nil ? "play.fill" : "shuffle", spinner: .white)
+                        .frame(maxWidth: .infinity)
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(page.shuffle == nil && page.topSongs.isEmpty)
                 Button {
-                    if let first = page.topSongs.first { player.startRadio(from: first) }
+                    if let mix = page.radio {
+                        player.startMix(mix, of: page.artist.name)
+                    } else if let first = page.topSongs.first {
+                        player.startRadio(from: first)
+                    }
                 } label: {
-                    Label("电台", systemImage: "dot.radiowaves.left.and.right").frame(maxWidth: .infinity)
+                    mixLabel(page.radio, of: page.artist.name, "电台", icon: "dot.radiowaves.left.and.right", spinner: .accentColor)
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                .disabled(page.radio == nil && page.topSongs.isEmpty)
                 if session.isSignedIn, let following {
                     Button {
                         toggleFollow(page.artist.id, !following)
@@ -311,8 +327,17 @@ struct ArtistView: View {
                 }
             }
             .controlSize(.large)
-            .disabled(page.topSongs.isEmpty)
             .padding(.horizontal)
+        }
+    }
+
+    /// A button's words, with a spinner for its icon while its first songs come.
+    @ViewBuilder
+    private func mixLabel(_ mix: Mix?, of artist: String, _ title: String, icon: String, spinner: Color) -> some View {
+        if let mix, player.startingStation == .artist(artist, mix) {
+            Label { Text(title) } icon: { ProgressView().controlSize(.small).tint(spinner) }
+        } else {
+            Label(title, systemImage: icon)
         }
     }
 

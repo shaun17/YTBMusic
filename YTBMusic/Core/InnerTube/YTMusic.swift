@@ -346,8 +346,18 @@ enum YTMusic {
             description: description.isEmpty ? nil : description,
             subscribers: subscribers.isEmpty ? nil : subscribers,
             topSongs: top, songsPlaylistID: songsID, shelves: shelves,
-            subscribed: Auth.shared.isSignedIn ? h["subscriptionButton", "subscribeButtonRenderer", "subscribed"].raw as? Bool : nil
+            subscribed: Auth.shared.isSignedIn ? h["subscriptionButton", "subscribeButtonRenderer", "subscribed"].raw as? Bool : nil,
+            shuffle: mix(.shuffle, h["playButton", "buttonRenderer", "navigationEndpoint"]),
+            radio: mix(.radio, h["startRadioButton", "buttonRenderer", "navigationEndpoint"])
         )
+    }
+
+    /// What a header's button plays: a watch endpoint, with the song it
+    /// starts on, or a playlist's, without.
+    private static func mix(_ kind: Mix.Kind, _ endpoint: JNode) -> Mix? {
+        let e = endpoint["watchEndpoint"].exists ? endpoint["watchEndpoint"] : endpoint["watchPlaylistEndpoint"]
+        guard let id = e["playlistId"].string, !id.isEmpty else { return nil }
+        return Mix(kind: kind, playlistID: id, videoID: e["videoId"].string, params: e["params"].string)
     }
 
     // MARK: Radio
@@ -355,6 +365,12 @@ enum YTMusic {
     /// The songs of a radio started from a track, the track first, and a
     /// token for more.
     static func radio(from videoID: String, token: String? = nil) async throws -> (tracks: [Track], next: String?) {
+        try await mix(Mix(kind: .radio, playlistID: "RDAMVM" + videoID, videoID: videoID), token: token)
+    }
+
+    /// The songs of a list made as it plays, the song it starts on first,
+    /// and a token for more.
+    static func mix(_ mix: Mix, token: String? = nil) async throws -> (tracks: [Track], next: String?) {
         var body: [String: Any] = [
             "isAudioOnly": true,
             "enablePersistentPlaylistPanel": true,
@@ -363,8 +379,9 @@ enum YTMusic {
         if let token {
             body["continuation"] = token
         } else {
-            body["videoId"] = videoID
-            body["playlistId"] = "RDAMVM" + videoID
+            body["playlistId"] = mix.playlistID
+            if let v = mix.videoID { body["videoId"] = v }
+            if let p = mix.params { body["params"] = p }
         }
         let resp = try await InnerTube.call("next", body)
         var items: [JNode]
@@ -379,7 +396,8 @@ enum YTMusic {
             (items, next) = Parse.continued(resp)
         }
         var tracks = Parse.tracks(items)
-        if token == nil, let i = tracks.firstIndex(where: { $0.id == videoID || $0.videoID == videoID }), i > 0 {
+        if token == nil, let first = mix.videoID,
+           let i = tracks.firstIndex(where: { $0.id == first || $0.videoID == first }), i > 0 {
             tracks.insert(tracks.remove(at: i), at: 0)
         }
         if tracks.isEmpty, token == nil { throw MusicError.empty }

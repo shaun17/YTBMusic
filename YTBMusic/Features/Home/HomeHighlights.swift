@@ -136,7 +136,7 @@ struct StationCard: View {
     private static let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
     private var url: URL? { cover?.url }
-    private var starting: Bool { player.startingChannel == channel }
+    private var starting: Bool { player.startingStation == .channel(channel) }
     private var on: Bool { player.station == .channel(channel) }
 
     var body: some View {

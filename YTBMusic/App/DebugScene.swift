@@ -81,6 +81,31 @@ enum DebugScene {
             router.pendingSearch = value
         case "artist":
             router.open(.artist(value))
+            // `-mix shuffle` or `-mix radio`: the page's button of that
+            // name pressed, what it queued and its next page printed, and
+            // the queue shown.
+            if let j = args.firstIndex(of: "-mix"), j + 1 < args.count {
+                let kind: Mix.Kind = args[j + 1] == "radio" ? .radio : .shuffle
+                Task {
+                    guard let page = try? await YTMusic.artist(value),
+                          let mix = kind == .radio ? page.radio : page.shuffle else {
+                        print("[mix] the page names no \(kind)")
+                        return
+                    }
+                    let name = page.artist.name
+                    print("[mix] \(name) \(kind): \(mix.playlistID) video=\(mix.videoID ?? "-") params=\(mix.params ?? "-")")
+                    player.startMix(mix, of: name)
+                    try? await Task.sleep(for: .seconds(4))
+                    let theirs = player.queue.filter { $0.artists.contains { $0.name == name } }.count
+                    print("[mix] queued \(player.queue.count), \(theirs) theirs; first \(player.current?.title ?? "-"); station \(player.playingStation.map { "\($0.label) · \($0.name)" } ?? "-")")
+                    if let first = try? await YTMusic.mix(mix), let token = first.next,
+                       let more = try? await YTMusic.mix(mix, token: token) {
+                        print("[mix] next page \(more.tracks.count), \(more.tracks.filter { $0.artists.contains { $0.name == name } }.count) theirs, more after: \(more.next != nil)")
+                    }
+                    router.playerPanel = .queue
+                    router.showsPlayer = true
+                }
+            }
         case "album":
             router.open(.album(value))
             if args.contains("-autoplay") {
