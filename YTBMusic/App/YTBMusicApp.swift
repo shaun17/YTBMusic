@@ -175,6 +175,11 @@ struct SettingsView: View {
                 } footer: {
                     Text("按 YouTube 测得的响度，把偏响的歌调低到同一水平。")
                 }
+                Section {
+                    Toggle("自动播放", isOn: $player.autoplay)
+                } footer: {
+                    Text("专辑、歌单播完后，接着播放和最后一首相似的歌。")
+                }
                 if session.isSignedIn {
                     Section {
                         Toggle("同步播放记录", isOn: $player.reportsPlays)

@@ -42,6 +42,50 @@ enum YTMusic {
         return charts
     }
 
+    // MARK: Moods and genres
+
+    /// The moods and the genres YouTube Music plays as channels.
+    static func channelGroups() async throws -> [ChannelGroup] {
+        let (tab, _) = Parse.sections(try await browse("FEmusic_moods_and_genres"))
+        let groups = tab.compactMap { section -> ChannelGroup? in
+            let grid = section["gridRenderer"]
+            let channels = grid["items"].array.compactMap { item -> Channel? in
+                let b = item["musicNavigationButtonRenderer"]
+                guard let params = b["clickCommand", "browseEndpoint", "params"].string else { return nil }
+                // ARGB, opaque.
+                let color = b["solid", "leftStripeColor"].number.map { UInt32(UInt64($0) & 0xFFFFFF) }
+                return Channel(id: params, title: b["buttonText"].text, color: color)
+            }
+            guard !channels.isEmpty else { return nil }
+            return ChannelGroup(title: grid["header", "gridHeaderRenderer", "title"].text, channels: channels)
+        }
+        if groups.isEmpty { throw MusicError.empty }
+        return groups
+    }
+
+    /// The playlists a mood or a genre has: asked for once a session, as
+    /// its tile's cover and its playing both want them.
+    static func channelPlaylists(_ channel: Channel) async throws -> [PlaylistItem] {
+        let key = InnerTube.locale.gl + "/" + channel.id
+        if let kept = await channelMemo.playlists[key] { return kept }
+        let resp = try await browse("FEmusic_moods_and_genres_category", params: channel.id)
+        let (tab, _) = Parse.sections(resp)
+        var seen = Set<String>()
+        let playlists = Parse.shelves(tab).flatMap(\.items).compactMap { item -> PlaylistItem? in
+            guard case .playlist(let p) = item, seen.insert(p.id).inserted else { return nil }
+            return p
+        }
+        if !playlists.isEmpty { await channelMemo.keep(playlists, for: key) }
+        return playlists
+    }
+
+    private actor ChannelMemo {
+        var playlists: [String: [PlaylistItem]] = [:]
+        func keep(_ p: [PlaylistItem], for key: String) { playlists[key] = p }
+    }
+
+    private static let channelMemo = ChannelMemo()
+
     private static func chartList(_ resp: JNode, keep: (String) -> Bool) -> [PlaylistItem] {
         let (tab, _) = Parse.sections(resp)
         var seen = Set<String>()

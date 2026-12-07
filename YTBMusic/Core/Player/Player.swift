@@ -33,9 +33,51 @@ final class Player {
     var repeatMode: RepeatMode = .off {
         didSet { persist() }
     }
-    /// The song a radio started from, while the queue is that radio: it
-    /// grows as it nears its end.
-    private(set) var radioSeed: Track?
+    /// What plays on once the queue nears its end, unasked.
+    enum Station: Equatable {
+        /// YouTube Music's radio of a song: songs like it.
+        case radio(Track)
+        /// A mood or a genre: a few songs of one of its playlists after another.
+        case channel(Channel)
+        /// Songs like the last of a list that ran out.
+        case autoplay(Track)
+
+        /// What the player calls it.
+        var label: String {
+            switch self {
+            case .radio, .channel: "电台"
+            case .autoplay: "自动播放"
+            }
+        }
+
+        var name: String {
+            switch self {
+            case .radio(let t): t.title
+            case .channel(let c): c.title
+            case .autoplay(let t): "与「\(t.title)」相似"
+            }
+        }
+    }
+
+    /// What the queue goes on with, while it goes on: it grows as it nears its end.
+    private(set) var station: Station?
+    /// The station the song playing comes from: autoplay's only past the
+    /// list it follows.
+    var playingStation: Station? {
+        if case .autoplay = station, index < autoplayFrom { return nil }
+        return station
+    }
+    /// Where autoplay's songs start in the queue.
+    private var autoplayFrom = 0
+    /// The channel whose first songs are on their way, to show it so.
+    private(set) var startingChannel: Channel?
+    /// The station has nothing more to give.
+    private var stationEnded = false
+    /// An album or a playlist played to its end goes on with songs like
+    /// its last, as YouTube Music's autoplay does.
+    var autoplay: Bool = UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoplay, forKey: "autoplay") }
+    }
     var errorMessage: String?
     var normalizeVolume: Bool = UserDefaults.standard.object(forKey: "normalizeVolume") as? Bool ?? true {
         didSet {
@@ -87,19 +129,28 @@ final class Player {
 
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var upcoming: ArraySlice<Track> { queue.indices.contains(index) ? queue[(index + 1)...] : [] }
-    var hasNext: Bool { index + 1 < queue.count || repeatMode == .all || radioToken != nil }
+    var hasNext: Bool { index + 1 < queue.count || repeatMode == .all || goesOn }
+
+    /// Whether songs come after the queue's last, unasked.
+    private var goesOn: Bool {
+        if station != nil { return !stationEnded }
+        return autoplay && repeatMode != .all && !queue.isEmpty
+    }
 
     @ObservationIgnored private let player = AVPlayer()
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var controlObservation: NSKeyValueObservation?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
-    /// The radio's songs being fetched, its first or more of them: one at a time.
+    /// The station's songs being fetched, its first or more of them: one at a time.
     @ObservationIgnored private var radioTask: Task<Void, Never>?
+    /// A radio's next page, after its first.
     @ObservationIgnored private var radioToken: String?
-    /// Counts radios started and stopped: a fetch for an older one changes nothing.
+    /// A channel's playlists not played from yet.
+    @ObservationIgnored private var channelPlaylists: [PlaylistItem] = []
+    /// Counts stations started and stopped: a fetch for an older one changes nothing.
     @ObservationIgnored private var radioGeneration = 0
-    /// The queue ran out before the radio's next songs came: the first of
+    /// The queue ran out before the station's next songs came: the first of
     /// them plays when they do.
     @ObservationIgnored private var advancesOnRadio = false
     @ObservationIgnored private var streams: [String: AudioStream] = [:]
@@ -155,7 +206,7 @@ final class Player {
         let playable = tracks.filter { !$0.unplayable }
         guard !playable.isEmpty else { return }
         let startID = tracks.indices.contains(start) ? tracks[start].id : playable[0].id
-        stopRadio()
+        stopStation()
         queue = playable
         index = playable.firstIndex { $0.id == startID } ?? 0
         load(autoplay: true)
@@ -167,42 +218,41 @@ final class Player {
 
     /// Plays a radio of songs like track, starting with it.
     func startRadio(from track: Track) {
-        stopRadio()
+        stopStation()
         queue = [track]
         index = 0
-        radioSeed = track
+        station = .radio(track)
+        // Its songs are asked for as it loads, the queue being one long.
         load(autoplay: true)
-        let generation = radioGeneration
-        radioTask = Task {
-            do {
-                let (tracks, next) = try await YTMusic.radio(from: track.id)
-                guard radioGeneration == generation else { return }
-                radioTask = nil
-                // The radio knows the seed better than a suggestion did:
-                // its length, its album.
-                if let fuller = tracks.first(where: { $0.id == track.id }),
-                   let i = queue.firstIndex(where: { $0.id == track.id }), queue[i].duration == nil {
-                    var t = fuller
-                    if t.thumbnail == nil { t.thumbnail = queue[i].thumbnail }
-                    queue[i] = t
-                    radioSeed = t
-                    if i == index {
-                        if duration == 0 { duration = t.duration ?? 0 }
-                        artworkTrackID = nil
-                        updateNowPlaying()
-                    }
-                }
-                let ids = Set(queue.map(\.id))
-                queue += tracks.filter { !$0.unplayable && !ids.contains($0.id) }
-                radioToken = next
-                persist()
-                prefetchNext()
-            } catch {
-                // Another song played instead, which cancelled this one.
-                guard radioGeneration == generation else { return }
-                radioTask = nil
-                errorMessage = "电台加载失败：\(error.localizedDescription)"
+    }
+
+    /// Plays a mood or a genre: a few songs of one of its playlists, then
+    /// of another, without end. What plays goes on till its songs come.
+    func startChannel(_ channel: Channel) {
+        if station == .channel(channel), current != nil {
+            if !isPlaying { resume() }
+            return
+        }
+        startingChannel = channel
+        Task {
+            var batch: Batch?
+            // A playlist that plays nothing here: another, a few times.
+            for _ in 0..<3 where (batch?.tracks.isEmpty ?? true) {
+                guard let b = try? await Self.batch(.channel(channel), token: nil, playlists: batch?.playlists ?? []) else { break }
+                batch = b
             }
+            guard startingChannel == channel else { return }
+            startingChannel = nil
+            guard let batch, !batch.tracks.isEmpty else {
+                errorMessage = "「\(channel.title)」暂时放不了，请稍后再试"
+                return
+            }
+            stopStation()
+            queue = batch.tracks
+            index = 0
+            station = .channel(channel)
+            channelPlaylists = batch.playlists
+            load(autoplay: true)
         }
     }
 
@@ -320,16 +370,17 @@ final class Player {
             index += 1
         } else if repeatMode == .all, !queue.isEmpty {
             index = 0
-        } else if radioToken != nil {
-            // The radio's next songs are on their way: this one shows as
+        } else if goesOn {
+            // The station's next songs are on their way: this one shows as
             // loading till they come, rather than as stopped, and the ended
             // item's own pause is not taken for one.
+            if station == nil { startAutoplay() }
             advancesOnRadio = true
             isLoading = true
             isPlaying = autoplay
             isBuffering = true
             updateNowPlaying()
-            extendRadio()
+            extendStation()
             return
         } else {
             stopAtEnd()
@@ -374,7 +425,7 @@ final class Player {
         errorMessage = nil
         updateNowPlaying()
         persist()
-        extendRadioIfNeeded()
+        extendStationIfNeeded()
 
         loadTask = Task {
             do {
@@ -445,7 +496,7 @@ final class Player {
         failuresInARow += 1
         errorMessage = "《\(track.title)》\(error.localizedDescription)"
         // A song that won't stream is skipped, but not endlessly.
-        if isPlaying, failuresInARow < 3, index + 1 < queue.count || radioToken != nil {
+        if isPlaying, failuresInARow < 3, index + 1 < queue.count || goesOn {
             advance(auto: true)
         } else {
             isPlaying = false
@@ -571,44 +622,117 @@ final class Player {
 
     // MARK: Radio
 
-    private func stopRadio() {
+    private func stopStation() {
         radioGeneration += 1
         radioTask?.cancel()
         radioTask = nil
-        radioSeed = nil
+        station = nil
+        startingChannel = nil
+        stationEnded = false
         radioToken = nil
+        channelPlaylists = []
         advancesOnRadio = false
     }
 
-    private func extendRadioIfNeeded() {
-        if radioToken != nil, queue.count - index <= 5 { extendRadio() }
+    /// A few songs from the end, the station is asked for more; two from
+    /// the end of a list, autoplay takes it on.
+    private func extendStationIfNeeded() {
+        let left = queue.count - index - 1
+        if station == nil, autoplay, repeatMode != .all, left < 2 { startAutoplay() }
+        if station != nil, left < 5 { extendStation() }
     }
 
-    /// Asks for the radio's next songs, unless they are being asked for
-    /// already; when the queue ran out meanwhile, the first of them plays.
-    private func extendRadio() {
-        guard let seed = radioSeed, let token = radioToken, radioTask == nil else { return }
+    private func startAutoplay() {
+        guard let last = queue.last else { return }
+        station = .autoplay(last)
+        autoplayFrom = queue.count
+    }
+
+    /// Asks the station for more, unless it is being asked already; when
+    /// the queue ran out meanwhile, the first of them plays.
+    private func extendStation() {
+        guard let station, !stationEnded, radioTask == nil else { return }
         let generation = radioGeneration
         radioTask = Task {
-            let more = try? await YTMusic.radio(from: seed.id, token: token)
-            guard radioGeneration == generation else { return }
-            radioTask = nil
-            if let (tracks, next) = more {
-                let ids = Set(queue.map(\.id))
-                queue += tracks.filter { !$0.unplayable && !ids.contains($0.id) }
-                radioToken = next
-                persist()
+            let wasLast = index + 1 >= queue.count
+            var added = 0
+            // Only songs queued already: once more, a few times.
+            for _ in 0..<3 where added == 0 && !stationEnded {
+                let batch = try? await Self.batch(station, token: radioToken, playlists: channelPlaylists)
+                guard radioGeneration == generation else { return }
+                guard let batch else { break }
+                radioToken = batch.token
+                channelPlaylists = batch.playlists
+                stationEnded = batch.ended
+                added += merge(batch.tracks)
             }
-            guard advancesOnRadio else { return }
-            advancesOnRadio = false
-            if index + 1 < queue.count {
-                index += 1
-                load(autoplay: isPlaying)
-            } else {
-                errorMessage = "电台没能接上下一首，请检查网络"
-                stopAtEnd()
+            radioTask = nil
+            if added > 0 { persist() }
+            if advancesOnRadio {
+                advancesOnRadio = false
+                if index + 1 < queue.count {
+                    index += 1
+                    load(autoplay: isPlaying)
+                } else {
+                    errorMessage = stationEnded ? "电台暂时没有更多歌曲" : "电台没能接上下一首，请检查网络"
+                    stopAtEnd()
+                }
+            } else if wasLast, added > 0 {
+                prefetchNext()
             }
         }
+    }
+
+    /// Songs a station gives, and where it goes on from after them.
+    private struct Batch {
+        var tracks: [Track]
+        var token: String?
+        var playlists: [PlaylistItem]
+        var ended: Bool
+    }
+
+    /// A station's next songs: a radio's next page (its first without a
+    /// token), or some of a channel's next playlist, shuffled.
+    private static func batch(_ station: Station, token: String?, playlists: [PlaylistItem]) async throws -> Batch {
+        switch station {
+        case .radio(let seed), .autoplay(let seed):
+            let (tracks, next) = try await YTMusic.radio(from: seed.id, token: token)
+            return Batch(tracks: tracks, token: next, playlists: [], ended: next == nil)
+        case .channel(let channel):
+            var left = playlists
+            // All played from: round again, in another order.
+            if left.isEmpty { left = try await YTMusic.channelPlaylists(channel).shuffled() }
+            guard !left.isEmpty else { return Batch(tracks: [], token: nil, playlists: [], ended: true) }
+            let pick = left.removeFirst()
+            let tracks = try await YTMusic.playlist(pick.id).tracks.filter { !$0.unplayable }.shuffled()
+            return Batch(tracks: Array(tracks.prefix(30)), token: nil, playlists: left, ended: false)
+        }
+    }
+
+    /// Adds the songs not queued yet, and how many. One queued already but
+    /// known less well, as a suggestion is (no length, no album), takes
+    /// what these know of it.
+    private func merge(_ tracks: [Track]) -> Int {
+        var ids = Set(queue.map(\.id))
+        var added = 0
+        for t in tracks where !t.unplayable {
+            if ids.insert(t.id).inserted {
+                queue.append(t)
+                added += 1
+                continue
+            }
+            guard let i = queue.firstIndex(where: { $0.id == t.id }), queue[i].duration == nil else { continue }
+            var fuller = t
+            if fuller.thumbnail == nil { fuller.thumbnail = queue[i].thumbnail }
+            queue[i] = fuller
+            if case .radio(let seed) = station, seed.id == t.id { station = .radio(fuller) }
+            if i == index {
+                if duration == 0 { duration = fuller.duration ?? 0 }
+                artworkTrackID = nil
+                updateNowPlaying()
+            }
+        }
+        return added
     }
 
     // MARK: Events

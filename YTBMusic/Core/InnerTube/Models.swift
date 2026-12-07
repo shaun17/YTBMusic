@@ -149,6 +149,24 @@ struct Shelf: Identifiable, Hashable, Sendable {
     }
 }
 
+/// A mood or a genre YouTube Music keeps playlists for, played as a
+/// channel: a few songs of one of its playlists after another.
+struct Channel: Identifiable, Hashable, Sendable {
+    /// The browse params of its page.
+    var id: String
+    var title: String
+    /// The color YouTube marks it with, as 0xRRGGBB.
+    var color: UInt32?
+}
+
+/// Moods, or genres.
+struct ChannelGroup: Identifiable, Hashable, Sendable {
+    var title: String
+    var channels: [Channel]
+
+    var id: String { title }
+}
+
 struct PlaylistPage: Sendable {
     var playlist: PlaylistItem
     var description: String?

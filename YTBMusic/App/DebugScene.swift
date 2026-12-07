@@ -5,7 +5,8 @@ import UIKit
 /// Takes the app to a scene named at launch, to look at it without
 /// tapping there: `-scene play:<videoId>`, `lyrics:<videoId>`,
 /// `queue:<videoId>`, `search:<query>`, `artist:<id>`, `album:<id>`,
-/// `playlist:<id>`, `tab:library`, `login:google`. Playback is muted.
+/// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `login:google`.
+/// Playback is muted.
 @MainActor
 enum DebugScene {
     static func run(router: Router, player: Player) {
@@ -42,6 +43,12 @@ enum DebugScene {
             player.startRadio(from: Track(id: value, title: "…"))
         case "tab":
             router.tab = value == "library" ? .library : value == "search" ? .search : .home
+        case "channel":
+            // `channel:<name>`: a mood or a genre, played as a channel.
+            Task {
+                let groups = (try? await YTMusic.channelGroups()) ?? []
+                if let c = groups.flatMap(\.channels).first(where: { $0.title == value }) { player.startChannel(c) }
+            }
         case "login":
             router.tab = .library
             router.showsLogin = true
