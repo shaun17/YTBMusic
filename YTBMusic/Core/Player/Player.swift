@@ -94,8 +94,14 @@ final class Player {
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var controlObservation: NSKeyValueObservation?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    /// The radio's songs being fetched, its first or more of them: one at a time.
     @ObservationIgnored private var radioTask: Task<Void, Never>?
     @ObservationIgnored private var radioToken: String?
+    /// Counts radios started and stopped: a fetch for an older one changes nothing.
+    @ObservationIgnored private var radioGeneration = 0
+    /// The queue ran out before the radio's next songs came: the first of
+    /// them plays when they do.
+    @ObservationIgnored private var advancesOnRadio = false
     @ObservationIgnored private var streams: [String: AudioStream] = [:]
     @ObservationIgnored private var currentGain = 0.0
     @ObservationIgnored private var isLoading = false
@@ -166,10 +172,12 @@ final class Player {
         index = 0
         radioSeed = track
         load(autoplay: true)
+        let generation = radioGeneration
         radioTask = Task {
             do {
                 let (tracks, next) = try await YTMusic.radio(from: track.id)
-                guard radioSeed?.id == track.id else { return }
+                guard radioGeneration == generation else { return }
+                radioTask = nil
                 // The radio knows the seed better than a suggestion did:
                 // its length, its album.
                 if let fuller = tracks.first(where: { $0.id == track.id }),
@@ -190,6 +198,9 @@ final class Player {
                 persist()
                 prefetchNext()
             } catch {
+                // Another song played instead, which cancelled this one.
+                guard radioGeneration == generation else { return }
+                radioTask = nil
                 errorMessage = "电台加载失败：\(error.localizedDescription)"
             }
         }
@@ -245,6 +256,12 @@ final class Player {
     func resume() {
         guard current != nil else { return }
         activateSession()
+        // The next song plays as soon as the radio brings it.
+        if advancesOnRadio {
+            isPlaying = true
+            updateNowPlaying()
+            return
+        }
         if player.currentItem == nil {
             load(autoplay: true, startAt: position)
             return
@@ -298,23 +315,37 @@ final class Player {
             player.play()
             return
         }
+        let autoplay = auto || isPlaying || player.currentItem == nil
         if index + 1 < queue.count {
             index += 1
         } else if repeatMode == .all, !queue.isEmpty {
             index = 0
         } else if radioToken != nil {
-            // The radio's next songs are on their way: wait for them.
-            extendRadio(thenAdvance: true)
+            // The radio's next songs are on their way: this one shows as
+            // loading till they come, rather than as stopped, and the ended
+            // item's own pause is not taken for one.
+            advancesOnRadio = true
+            isLoading = true
+            isPlaying = autoplay
+            isBuffering = true
+            updateNowPlaying()
+            extendRadio()
             return
         } else {
-            // The end of the queue: back to the start of the last song, paused.
-            player.pause()
-            isPlaying = false
-            seek(to: 0)
-            updateNowPlaying()
+            stopAtEnd()
             return
         }
-        load(autoplay: auto ? true : isPlaying || player.currentItem == nil)
+        load(autoplay: autoplay)
+    }
+
+    /// The end of the queue: back to the start of the last song, paused.
+    private func stopAtEnd() {
+        isLoading = false
+        player.pause()
+        isPlaying = false
+        isBuffering = false
+        seek(to: 0)
+        updateNowPlaying()
     }
 
     // MARK: Loading
@@ -324,6 +355,7 @@ final class Player {
         loadStarted = .now
         #endif
         loadTask?.cancel()
+        advancesOnRadio = false
         guard let track = current else {
             player.replaceCurrentItem(with: nil)
             isPlaying = false
@@ -508,12 +540,19 @@ final class Player {
     }
 
     /// The next song's stream, and its first minute or so, fetched while
-    /// this one plays, once this one is under way.
+    /// this one plays, once this one is under way; and its cover, so the
+    /// players change picture with the title.
     private func prefetchNext() {
         guard index + 1 < queue.count else { return }
-        let id = queue[index + 1].id
+        let next = queue[index + 1]
+        let id = next.id
         Task {
             try? await Task.sleep(for: .seconds(4))
+            // At the sizes MiniPlayer and NowPlayingView show.
+            let covers = [120, 200, 900].compactMap { next.artwork($0) }
+            Task.detached(priority: .utility) {
+                for url in covers { _ = await ImageLoader.shared.image(for: url) }
+            }
             guard let s = try? await stream(for: id), !s.url.isFileURL, (s.size ?? 0) > 0 else { return }
             let download = AudioDownload.shared(s.key)
             download.configure(s)
@@ -533,29 +572,41 @@ final class Player {
     // MARK: Radio
 
     private func stopRadio() {
+        radioGeneration += 1
         radioTask?.cancel()
         radioTask = nil
         radioSeed = nil
         radioToken = nil
+        advancesOnRadio = false
     }
 
     private func extendRadioIfNeeded() {
-        if radioToken != nil, queue.count - index <= 5 { extendRadio(thenAdvance: false) }
+        if radioToken != nil, queue.count - index <= 5 { extendRadio() }
     }
 
-    private func extendRadio(thenAdvance: Bool) {
+    /// Asks for the radio's next songs, unless they are being asked for
+    /// already; when the queue ran out meanwhile, the first of them plays.
+    private func extendRadio() {
         guard let seed = radioSeed, let token = radioToken, radioTask == nil else { return }
+        let generation = radioGeneration
         radioTask = Task {
-            defer { radioTask = nil }
-            guard let (tracks, next) = try? await YTMusic.radio(from: seed.id, token: token),
-                  radioSeed?.id == seed.id else { return }
-            let ids = Set(queue.map(\.id))
-            queue += tracks.filter { !$0.unplayable && !ids.contains($0.id) }
-            radioToken = next
-            persist()
-            if thenAdvance, index + 1 < queue.count {
+            let more = try? await YTMusic.radio(from: seed.id, token: token)
+            guard radioGeneration == generation else { return }
+            radioTask = nil
+            if let (tracks, next) = more {
+                let ids = Set(queue.map(\.id))
+                queue += tracks.filter { !$0.unplayable && !ids.contains($0.id) }
+                radioToken = next
+                persist()
+            }
+            guard advancesOnRadio else { return }
+            advancesOnRadio = false
+            if index + 1 < queue.count {
                 index += 1
-                load(autoplay: true)
+                load(autoplay: isPlaying)
+            } else {
+                errorMessage = "电台没能接上下一首，请检查网络"
+                stopAtEnd()
             }
         }
     }
@@ -580,10 +631,6 @@ final class Player {
             reportedPlay = true
             Task.detached(priority: .utility) { try? await YTMusic.registerPlayback(id) }
         }
-        // Waiting for data at the very end is the end.
-        if isBuffering, duration > 0, position >= duration - 1 {
-            itemEnded(player.currentItem)
-        }
     }
 
     /// Goes by what the player is doing when the main actor gets here, not
@@ -599,6 +646,14 @@ final class Player {
             isPlaying = true
             isBuffering = false
         case .waitingToPlayAtSpecifiedRate:
+            // Waiting for data at the very end is the end. It is seen here,
+            // not on a tick: while the player waits its clock stands still,
+            // and no tick comes.
+            let at = player.currentTime().seconds
+            if duration > 0, at.isFinite, at >= duration - 1 {
+                itemEnded(player.currentItem)
+                return
+            }
             // Set to play, and waiting for the sound to come.
             isPlaying = true
             isBuffering = true
