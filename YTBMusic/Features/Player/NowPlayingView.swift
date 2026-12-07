@@ -82,11 +82,11 @@ struct NowPlayingView: View {
             }
             Spacer()
             VStack(spacing: 1) {
-                Text(player.radioSeed != nil ? "电台" : "正在播放")
+                Text(player.playingStation?.label ?? "正在播放")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.6))
-                if let seed = player.radioSeed {
-                    Text(seed.title).font(.footnote.weight(.medium)).lineLimit(1)
+                if let station = player.playingStation {
+                    Text(station.name).font(.footnote.weight(.medium)).lineLimit(1)
                 }
             }
             Spacer()
@@ -444,7 +444,7 @@ struct QueuePanel: View {
                 .onDelete { player.removeUpcoming(at: $0) }
             } header: {
                 HStack {
-                    Text(player.radioSeed != nil ? "接下来 · 电台" : "接下来")
+                    Text(player.station.map { "接下来 · \($0.label)" } ?? "接下来")
                         .font(.headline)
                         .foregroundStyle(.white)
                     Spacer()
