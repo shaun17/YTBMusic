@@ -139,6 +139,7 @@ struct SettingsView: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @AppStorage("region") private var region = Locale.current.region?.identifier ?? "US"
+    @AppStorage(Regions.chartsKey) private var chartCountries = ""
     @AppStorage(AudioCache.limitKey) private var cacheLimitMB = AudioCache.defaultLimitMB
     /// Bytes the songs, covers and lyrics kept take, once counted.
     @State private var cacheUsage: Int64?
@@ -156,10 +157,9 @@ struct SettingsView: View {
         return base + "\n最近一次没拿到 256k：\(issue)"
     }
 
-    private let regions: [(String, String)] = [
-        ("JP", "日本"), ("US", "美国"), ("HK", "香港"), ("TW", "台湾"),
-        ("KR", "韩国"), ("SG", "新加坡"), ("GB", "英国"),
-    ]
+    private var chartsSummary: String {
+        Regions.charts(chartCountries, region: region).map(Regions.name).joined(separator: "、")
+    }
 
     private var cacheSummary: String {
         let count = AudioCacheIndex.shared.entries.count
@@ -228,13 +228,18 @@ struct SettingsView: View {
                 }
                 Section {
                     Picker("曲库地区", selection: $region) {
-                        ForEach(regions, id: \.0) { Text($0.1).tag($0.0) }
-                        if !regions.contains(where: { $0.0 == region }) {
-                            Text(region).tag(region)
+                        ForEach(Regions.catalogue, id: \.self) { Text(Regions.name($0)).tag($0) }
+                        if !Regions.catalogue.contains(region) {
+                            Text(Regions.name(region)).tag(region)
                         }
                     }
+                    NavigationLink {
+                        ChartCountriesView()
+                    } label: {
+                        LabeledContent("排行榜", value: chartsSummary)
+                    }
                 } footer: {
-                    Text("首页推荐、排行和能播放的歌曲随地区不同。")
+                    Text("首页推荐按曲库地区来，排行榜可以同时看几个地区。歌能不能播，看的是你联网时所在的地方。")
                 }
                 .onChange(of: region) {
                     NotificationCenter.default.post(name: .catalogChanged, object: nil)
@@ -280,5 +285,39 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+}
+
+/// The countries whose charts Home shows, a row each, in the order they
+/// were ticked.
+struct ChartCountriesView: View {
+    @AppStorage(Regions.chartsKey) private var stored = ""
+    @AppStorage("region") private var region = Locale.current.region?.identifier ?? "US"
+
+    var body: some View {
+        let chosen = Regions.charts(stored, region: region)
+        List {
+            Section {
+                ForEach(Regions.chartChoices(region: region), id: \.self) { code in
+                    Button {
+                        stored = Regions.toggling(code, in: chosen).joined(separator: ",")
+                    } label: {
+                        HStack {
+                            Text(Regions.name(code)).foregroundStyle(Color.primary)
+                            Spacer()
+                            if let i = chosen.firstIndex(of: code) {
+                                // Its place on Home, when more than one.
+                                if chosen.count > 1 { Text("\(i + 1)").foregroundStyle(.secondary) }
+                                Image(systemName: "checkmark").foregroundStyle(.tint)
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("首页每个勾选的地区一行排行榜，按勾选的先后排列。至少保留一个。")
+            }
+        }
+        .navigationTitle("排行榜")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

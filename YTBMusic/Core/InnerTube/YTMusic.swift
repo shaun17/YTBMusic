@@ -22,18 +22,26 @@ enum YTMusic {
 
     // MARK: Charts
 
-    /// The charts YouTube Music keeps for the region, each a playlist: its
-    /// own top lists first, then by genre where it has them.
-    static func charts() async throws -> [PlaylistItem] {
-        let gl = InnerTube.locale.gl
+    /// The countries whose charts Home shows, as chosen in Settings.
+    static var chartCountries: [String] {
+        Regions.charts(UserDefaults.standard.string(forKey: Regions.chartsKey) ?? "", region: InnerTube.locale.gl)
+    }
+
+    /// The charts YouTube Music keeps for a country, whatever the region
+    /// set, each a playlist: its own top lists first, then by genre where
+    /// it has them.
+    static func charts(in country: String) async throws -> [PlaylistItem] {
+        // What else is tried shows the region's charts, not another's.
+        let own = country == InnerTube.locale.gl
         let resp: JNode
         do {
-            resp = try await InnerTube.call("browse", ["browseId": "FEmusic_charts", "formData": ["selectedValues": [gl]]])
+            resp = try await InnerTube.call("browse", ["browseId": "FEmusic_charts", "formData": ["selectedValues": [country]]])
         } catch {
+            guard own, !error.isNetworkFailure else { throw error }
             resp = try await browse("FEmusic_charts")
         }
         var charts = chartList(resp) { _ in true }
-        if charts.isEmpty {
+        if charts.isEmpty, own {
             // No charts of its own here: those YouTube Charts makes, as the
             // explore page shows them.
             charts = chartList(try await browse("FEmusic_explore")) { $0.hasPrefix("PL4fGSI1pDJn") }

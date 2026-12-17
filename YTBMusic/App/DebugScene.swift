@@ -5,8 +5,8 @@ import UIKit
 /// Takes the app to a scene named at launch, to look at it without
 /// tapping there: `-scene play:<videoId>`, `lyrics:<videoId>`,
 /// `queue:<videoId>`, `search:<query>`, `artist:<id>`, `album:<id>`,
-/// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`, `tab:settings`,
-/// `login:google`, `offline:<videoId>`.
+/// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`,
+/// `tab:settings`, `charts:US,JP`, `login:google`, `offline:<videoId>`.
 /// Playback is muted.
 @MainActor
 enum DebugScene {
@@ -88,6 +88,17 @@ enum DebugScene {
             Task {
                 let groups = (try? await YTMusic.channelGroups()) ?? []
                 if let c = groups.flatMap(\.channels).first(where: { $0.title == value }) { player.startChannel(c) }
+            }
+        case "charts":
+            // `charts:<codes>`: Home's charts for countries joined by
+            // commas, as if chosen in Settings, and what each brings.
+            UserDefaults.standard.set(value, forKey: Regions.chartsKey)
+            router.showsSettings = true
+            Task {
+                for country in YTMusic.chartCountries {
+                    let titles = (try? await YTMusic.charts(in: country))?.map(\.title) ?? []
+                    print("[charts] \(country) \(Regions.name(country)): \(titles.count) \(titles.prefix(3))")
+                }
             }
         case "login":
             router.tab = .library
