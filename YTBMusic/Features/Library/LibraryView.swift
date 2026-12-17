@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum LibraryRoute: Hashable {
-    case history, artists
+    case history, artists, albums
 }
 
 struct LibraryView: View {
@@ -27,6 +27,7 @@ struct LibraryView: View {
                 switch route {
                 case .history: HistoryView()
                 case .artists: FollowedArtistsView()
+                case .albums: SavedAlbumsView()
                 }
             }
         }
@@ -74,6 +75,9 @@ struct LibraryView: View {
                     } label: {
                         Label("喜欢的歌曲", systemImage: "heart.fill")
                     }
+                }
+                NavigationLink(value: LibraryRoute.albums) {
+                    Label("专辑", systemImage: "square.stack")
                 }
                 NavigationLink(value: LibraryRoute.history) {
                     Label("播放记录", systemImage: "clock.arrow.circlepath")
@@ -204,6 +208,35 @@ struct FollowedArtistsView: View {
     private func load() async {
         error = nil
         do { artists = try await YTMusic.followedArtists() } catch { if !error.isCancellation { self.error = error } }
+    }
+}
+
+// MARK: - Saved albums
+
+struct SavedAlbumsView: View {
+    @State private var albums: [AlbumItem]?
+    @State private var error: Error?
+
+    var body: some View {
+        List(albums ?? []) { a in
+            ItemRow(item: .album(a)) { _ in }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if albums == nil {
+                LoadStateView(error: error, retry: load)
+            } else if albums?.isEmpty == true {
+                ContentUnavailableView("还没有收藏的专辑", systemImage: "square.stack")
+            }
+        }
+        .refreshable { await load() }
+        .navigationTitle("专辑")
+        .task { if albums == nil { await load() } }
+    }
+
+    private func load() async {
+        error = nil
+        do { albums = try await YTMusic.libraryAlbums() } catch { if !error.isCancellation { self.error = error } }
     }
 }
 

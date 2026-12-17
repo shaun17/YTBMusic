@@ -144,8 +144,8 @@ struct AlbumView: View {
                     subtitle: albumLine(page.album),
                     description: page.description,
                     canPlay: !page.tracks.isEmpty,
-                    play: { player.play(page.tracks) },
-                    shuffle: { player.shuffle(page.tracks) }
+                    play: { played(page); player.play(page.tracks) },
+                    shuffle: { played(page); player.shuffle(page.tracks) }
                 ) {
                     ArtistLinks(artists: page.album.artists)
                 }
@@ -153,7 +153,7 @@ struct AlbumView: View {
                 .listRowInsets(EdgeInsets())
 
                 ForEach(Array(page.tracks.enumerated()), id: \.offset) { i, t in
-                    TrackRow(track: t, leading: .number(i + 1)) { player.play(page.tracks, at: i) }
+                    TrackRow(track: t, leading: .number(i + 1)) { played(page); player.play(page.tracks, at: i) }
                 }
             }
         }
@@ -163,6 +163,11 @@ struct AlbumView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .task { if page == nil { await load() } }
+    }
+
+    /// Played as an album: kept among the recent, for the watch.
+    private func played(_ page: AlbumPage) {
+        RecentAlbums.shared.note(page.album)
     }
 
     private func albumLine(_ al: AlbumItem) -> String {

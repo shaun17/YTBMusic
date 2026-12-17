@@ -5,6 +5,11 @@ struct YTBMusicApp: App {
     @State private var router = Router()
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        // Early: the watch's message may be what launched the app.
+        WatchLink.shared.activate()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
