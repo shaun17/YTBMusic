@@ -246,7 +246,7 @@ enum QueueStep {
 - `Artwork.key(for: URL) -> String`：googleusercontent 和 ggpht 的地址取最后一个 `=` 之前的部分，ytimg 的 `/vi/<id>/` 取 `yt:<id>`，其他地址用完整 URL。写成纯函数，单测覆盖。
 - 一首歌完成缓存时（`AudioCacheIndex.didComplete`），后台通过 `ImageLoader.data(for: track.artwork(600))` 取图，存到 `covers/`。锁屏封面本来就用 600px（`Player.loadArtwork`），这一步通常直接命中 URLCache，不额外花流量。
 - `ImageLoader.image(for:)`：先查内存；离线时，或者在线请求失败时，按 `Artwork.key` 查 `covers/`。任何尺寸的请求都能落到这张 600px 的图上。
-- 索引加载完成后，删除没有任何条目引用的封面。同一张专辑的多首歌共用一张，所以不随单首歌一起删除。按 500 首估算，约 30–40 MB。
+- 索引加载完成后，删除没有任何条目引用的封面，并为还没有封面的已缓存歌曲逐首补上（在线时；通常命中 URLCache）。同一张专辑的多首歌共用一张，所以不随单首歌一起删除。按 500 首估算，约 30–40 MB。
 
 **歌词**：新建 `Core/Lyrics/LyricsStore.swift`，替代 `NowPlayingView.swift` 里只存在内存中的 `LyricsCache`。
 

@@ -5,7 +5,7 @@ import UIKit
 /// Takes the app to a scene named at launch, to look at it without
 /// tapping there: `-scene play:<videoId>`, `lyrics:<videoId>`,
 /// `queue:<videoId>`, `search:<query>`, `artist:<id>`, `album:<id>`,
-/// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`,
+/// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`, `tab:settings`,
 /// `login:google`, `offline:<videoId>`.
 /// Playback is muted.
 @MainActor
@@ -44,6 +44,7 @@ enum DebugScene {
             player.startRadio(from: Track(id: value, title: "…"))
         case "tab":
             router.tab = value == "library" || value == "cached" ? .library : value == "search" ? .search : .home
+            router.showsSettings = value == "settings"
             if value == "cached" {
                 router.libraryPath.append(LibraryRoute.cached)
                 // What the cache lists, once the untitled have been described.

@@ -22,6 +22,23 @@ enum Artwork {
         return URL(string: pic)
     }
 
+    /// What a picture is, whatever size it was asked at, to keep one copy
+    /// of it: a googleusercontent picture without its size, a video's
+    /// thumbnail by the video.
+    static func key(for url: URL) -> String {
+        let s = url.absoluteString
+        guard let host = url.host else { return s }
+        if host.hasSuffix("googleusercontent.com") || host.hasSuffix("ggpht.com") {
+            if let eq = s.lastIndex(of: "="), let slash = s.lastIndex(of: "/"), eq > slash { return String(s[..<eq]) }
+            return s
+        }
+        if host.hasSuffix("ytimg.com") {
+            let parts = url.path.split(separator: "/", omittingEmptySubsequences: false)
+            if parts.count >= 4, parts[1] == "vi" || parts[1] == "vi_webp", !parts[2].isEmpty { return "yt:" + parts[2] }
+        }
+        return s
+    }
+
     /// A googleusercontent picture at width×height: cropped to fill if it
     /// was cropped already, else fit inside.
     static func resize(_ pic: String, width: Int, height: Int) -> String {

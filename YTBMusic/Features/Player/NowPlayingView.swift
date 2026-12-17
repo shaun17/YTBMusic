@@ -323,24 +323,25 @@ struct NowPlayingView: View {
 
     private func loadLyrics() async {
         guard let track = player.current else { return }
-        if let cached = LyricsCache.shared.store[track.id + "|" + track.title] {
-            lyrics = cached
+        let offline = AppNetwork.shared.isOffline
+        if let kept = LyricsStore.shared.lyrics(for: track, offline: offline) {
+            lyrics = kept
+            lyricsLoading = false
             return
         }
         lyrics = nil
+        // Offline, none are asked for: the panel says why there are none.
+        guard !offline else {
+            lyricsLoading = false
+            return
+        }
         lyricsLoading = true
         let found = await LyricsService.lyrics(for: track)
         guard player.current?.id == track.id else { return }
         lyrics = found
         lyricsLoading = false
-        if let found { LyricsCache.shared.store[track.id + "|" + track.title] = found }
+        if let found { LyricsStore.shared.keep(found, for: track) }
     }
-}
-
-@MainActor
-final class LyricsCache {
-    static let shared = LyricsCache()
-    var store: [String: Lyrics] = [:]
 }
 
 // MARK: - Lyrics
@@ -403,7 +404,9 @@ struct LyricsPanel: View {
                 ], startPoint: .top, endPoint: .bottom)
             }
         } else {
-            ContentUnavailableView("暂无歌词", systemImage: "text.quote", description: Text("LRCLib 和 YouTube Music 都没有这首歌的歌词"))
+            ContentUnavailableView("暂无歌词", systemImage: "text.quote", description: Text(AppNetwork.shared.isOffline
+                ? "离线时只能看到以前看过的歌词"
+                : "LRCLib 和 YouTube Music 都没有这首歌的歌词"))
         }
     }
 

@@ -139,6 +139,10 @@ struct SettingsView: View {
     @Environment(Session.self) private var session
     @Environment(\.dismiss) private var dismiss
     @AppStorage("region") private var region = Locale.current.region?.identifier ?? "US"
+    @AppStorage(AudioCache.limitKey) private var cacheLimitMB = AudioCache.defaultLimitMB
+    /// Bytes the songs, covers and lyrics kept take, once counted.
+    @State private var cacheUsage: Int64?
+    @State private var confirmsClear = false
 
     private var qualityNote: String {
         guard player.quality == .high else { return "所有人都能用的 AAC 128 kbps。" }
@@ -156,6 +160,22 @@ struct SettingsView: View {
         ("JP", "日本"), ("US", "美国"), ("HK", "香港"), ("TW", "台湾"),
         ("KR", "韩国"), ("SG", "新加坡"), ("GB", "英国"),
     ]
+
+    private var cacheSummary: String {
+        let count = AudioCacheIndex.shared.entries.count
+        guard let cacheUsage else { return "\(count) 首" }
+        return "\(count) 首 · " + ByteCountFormatter.string(fromByteCount: cacheUsage, countStyle: .file)
+    }
+
+    private static func limitLabel(_ mb: Int) -> String {
+        mb % 1024 == 0 ? "\(mb / 1024) GB" : "\(mb) MB"
+    }
+
+    private func countUsage() async {
+        cacheUsage = await Task.detached(priority: .utility) {
+            AudioCache.usage() + OfflineStore.usage(of: CoverStore.directory) + OfflineStore.usage(of: LyricsStore.directory)
+        }.value
+    }
 
     private var offlineNote: String {
         let base = "打开后只播放已缓存的歌，不使用任何流量。机上 Wi-Fi 没付费这类连着却上不了网的情况，App 会自动识别。"
@@ -175,6 +195,36 @@ struct SettingsView: View {
                     Toggle("离线模式", isOn: $network.manualOffline)
                 } footer: {
                     Text(offlineNote)
+                }
+                Section {
+                    LabeledContent("已缓存", value: cacheSummary)
+                    Picker("缓存上限", selection: $cacheLimitMB) {
+                        ForEach(AudioCache.limitChoices, id: \.self) { Text(Self.limitLabel($0)).tag($0) }
+                    }
+                    Button("清空缓存", role: .destructive) { confirmsClear = true }
+                        .disabled(AudioCacheIndex.shared.entries.isEmpty)
+                } header: {
+                    Text("离线缓存")
+                } footer: {
+                    Text("听过的歌会自动缓存，超过上限时先删最久没听的。缓存放在系统不会自动清理的位置，也不进 iCloud 备份。")
+                }
+                .onChange(of: cacheLimitMB) {
+                    Task {
+                        await Task.detached(priority: .utility) { AudioCache.trim() }.value
+                        await countUsage()
+                    }
+                }
+                .confirmationDialog("清空缓存？", isPresented: $confirmsClear, titleVisibility: .visible) {
+                    Button("清空缓存", role: .destructive) {
+                        AudioCacheIndex.shared.clear()
+                        Task {
+                            // The files go on their downloads' queues: counted once they have.
+                            try? await Task.sleep(for: .milliseconds(500))
+                            await countUsage()
+                        }
+                    }
+                } message: {
+                    Text("已缓存的歌曲、封面和歌词都会删除（正在播放的这首除外），没有网络时就听不了它们了。")
                 }
                 Section {
                     Picker("曲库地区", selection: $region) {
@@ -221,6 +271,7 @@ struct SettingsView: View {
                     Text("本应用以 AGPL-3.0 开源，参考 ytb-music（AGPL-3.0）实现。256k 音轨的地址用 yt-dlp/ejs（Unlicense，内含 meriyah、astring）解出。本应用与 YouTube、Google 无关，音乐版权归各权利人所有。")
                 }
             }
+            .task { await countUsage() }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

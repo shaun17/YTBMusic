@@ -492,8 +492,10 @@ final class Player {
                 print("[timing] \(track.id) stream resolved +\(Self.elapsed(loadStarted))ms")
                 #endif
                 guard !Task.isCancelled, current?.id == track.id else { return }
-                // Kept with its audio, to be listed offline.
+                // Kept with its audio, to be listed offline; never trimmed
+                // while it plays.
                 currentKey = stream.key
+                AudioCache.setPlaying(stream.key)
                 AudioCache.describe(current ?? track, key: stream.key)
                 start(stream, autoplay: autoplay, at: startAt)
                 failuresInARow = 0
