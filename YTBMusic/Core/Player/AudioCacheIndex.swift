@@ -60,11 +60,21 @@ final class AudioCacheIndex {
         entries = scanned
         isLoaded = true
         describeFromQueue()
+        // Within the limit, which may have been lowered; the covers of the
+        // songs here kept, and only theirs.
+        let tracks = entries.values.compactMap(\.track)
+        Task.detached(priority: .utility) {
+            AudioCache.trim()
+            LyricsStore.trim()
+            CoverStore.sweep(keeping: tracks)
+            await CoverStore.save(tracks)
+        }
         await describeUntitled()
     }
 
     func didComplete(_ key: String, track: Track?, bytes: Int64) {
         Self.add(key, track: track, bytes: bytes, used: .now, pinned: false, to: &entries)
+        if let track { Self.keepCovers([track]) }
     }
 
     func didDescribe(_ key: String, track: Track, played: Bool) {
@@ -72,6 +82,26 @@ final class AudioCacheIndex {
         guard entries[id] != nil else { return }
         entries[id]?.track = track
         if played { entries[id]?.lastUsed = .now }
+    }
+
+    /// Takes out every song but the one playing, and the covers and lyrics
+    /// kept with them.
+    func clear() {
+        let before = entries
+        entries = [:]
+        // The one playing stays, at the quality it plays at.
+        if let keep = AudioCache.clear(), var e = before[AudioStream.videoID(fromKey: keep)] {
+            if keep.hasSuffix("~hq") { e.standard = nil } else { e.hq = nil }
+            if e.standard != nil || e.hq != nil { entries[AudioStream.videoID(fromKey: keep)] = e }
+        }
+        CoverStore.clear()
+        LyricsStore.shared.clear()
+        Self.keepCovers(entries.values.compactMap(\.track))
+    }
+
+    private static func keepCovers(_ tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
+        Task.detached(priority: .utility) { await CoverStore.save(tracks) }
     }
 
     /// Files trimmed, by key.
@@ -134,6 +164,7 @@ final class AudioCacheIndex {
                 describe(id, as: t)
             }
         }
+        Self.keepCovers(entries.values.compactMap(\.track))
     }
 
     private func describe(_ id: String, as track: Track) {

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 import UniformTypeIdentifiers
 
 /// A song's audio coming into the cache in chunks of half a megabyte, and
@@ -81,6 +82,15 @@ final class AudioDownload: @unchecked Sendable {
             registry[id] = nil
             return d
         }
+    }
+
+    /// The songs being read or fetched: not to be trimmed from under them.
+    /// Not to be called on a download's queue.
+    static func busyKeys() -> Set<String> {
+        let all = lock.withLock { registry }
+        return Set(all.compactMap { key, d in
+            d.queue.sync { d.listeners.isEmpty && d.inFlight.isEmpty && d.waiters.isEmpty } ? nil : key
+        })
     }
 
     /// The network is back: what waited for it goes on.
@@ -403,7 +413,18 @@ final class AudioDownload: @unchecked Sendable {
 
 /// Songs on disk, the least lately played going first past the limit.
 enum AudioCache {
-    static let limit: Int64 = 800 << 20
+    /// As chosen in Settings: 2 GB unless another.
+    static var limit: Int64 {
+        let mb = UserDefaults.standard.integer(forKey: limitKey)
+        return Int64(mb > 0 ? mb : defaultLimitMB) << 20
+    }
+
+    /// What the player plays: never trimmed nor cleared.
+    private static let playing = Mutex<String?>(nil)
+
+    static func setPlaying(_ key: String?) {
+        playing.withLock { $0 = key }
+    }
 
     /// A song all on disk, as the index lists it.
     struct Entry: Sendable {
@@ -414,10 +435,11 @@ enum AudioCache {
         var pinned: Bool
     }
 
+    /// In Application Support, out of backups: moved there from Caches,
+    /// where it was before, the first time it is asked for.
     static let directory: URL = {
-        let dir = URL.cachesDirectory.appending(path: "audio", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        OfflineStore.move(URL.cachesDirectory.appending(path: "audio", directoryHint: .isDirectory), into: "audio")
+        return OfflineStore.directory("audio")
     }()
 
     static func fileURL(_ id: String) -> URL { directory.appending(path: "\(id).m4a") }
@@ -451,10 +473,7 @@ enum AudioCache {
 
     /// Takes a song out, at both qualities.
     static func remove(_ videoID: String) {
-        for key in [AudioStream.cacheKey(videoID, hq: false), AudioStream.cacheKey(videoID, hq: true)] {
-            let d = AudioDownload.take(key)
-            d.queue.async { d.discard() }
-        }
+        discard([AudioStream.cacheKey(videoID, hq: false), AudioStream.cacheKey(videoID, hq: true)])
     }
 
     /// The songs all on disk.
@@ -474,35 +493,45 @@ enum AudioCache {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL(id).path)
     }
 
+    /// Brings the cache within its limit (see `evictions`). Off the main
+    /// thread, and off any download's queue.
     static func trim() {
-        let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey, .totalFileAllocatedSizeKey]
-        guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
-        let songs = files.filter { $0.pathExtension == "m4a" }.compactMap { u -> (URL, Date, Int64)? in
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
+        let files = urls.filter { $0.pathExtension == "m4a" }.compactMap { u -> CachedFile? in
             guard let v = try? u.resourceValues(forKeys: Set(keys)) else { return nil }
-            return (u, v.contentModificationDate ?? .distantPast, Int64(v.totalFileAllocatedSize ?? 0))
-        }.sorted { $0.1 < $1.1 }
-        var total = songs.reduce(0) { $0 + $1.2 }
-        var removed: [String] = []
-        for (u, _, bytes) in songs where total > limit {
-            try? fm.removeItem(at: u)
-            try? fm.removeItem(at: u.deletingPathExtension().appendingPathExtension("json"))
-            removed.append(u.deletingPathExtension().lastPathComponent)
-            total -= bytes
+            let key = u.deletingPathExtension().lastPathComponent
+            let meta = readMeta(key)
+            return CachedFile(key: key, bytes: Int64(v.totalFileAllocatedSize ?? 0), modified: v.contentModificationDate ?? .distantPast,
+                              complete: meta?.isComplete ?? false, pinned: meta?.pinned ?? false)
         }
-        if !removed.isEmpty {
-            Task { @MainActor in AudioCacheIndex.shared.didRemove(removed) }
+        var protected = AudioDownload.busyKeys()
+        if let key = playing.withLock({ $0 }) { protected.insert(key) }
+        let gone = evictions(files, limit: limit, protected: protected, now: .now)
+        guard !gone.isEmpty else { return }
+        discard(gone)
+        Task { @MainActor in AudioCacheIndex.shared.didRemove(gone) }
+    }
+
+    /// Takes the songs at keys out: their downloads let go, their files gone.
+    private static func discard(_ keys: [String]) {
+        for key in keys {
+            let d = AudioDownload.take(key)
+            d.queue.async { d.discard() }
         }
     }
 
-    /// How much the cache holds, in bytes.
-    static func usage() -> Int64 {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])) ?? []
-        return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0) }
-    }
+    /// How much the cache holds, in bytes, half-fetched songs too.
+    static func usage() -> Int64 { OfflineStore.usage(of: directory) }
 
-    static func clear() {
-        try? FileManager.default.removeItem(at: directory)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    /// Takes out every song but the one playing; returns its key.
+    @discardableResult
+    static func clear() -> String? {
+        let keep = playing.withLock { $0 }
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        var keys = Set(files.map { $0.deletingPathExtension().lastPathComponent })
+        if let keep { keys.remove(keep) }
+        discard(Array(keys))
+        return keep
     }
 }

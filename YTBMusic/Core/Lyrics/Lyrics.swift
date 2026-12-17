@@ -1,13 +1,13 @@
 import Foundation
 
-struct LyricLine: Identifiable, Hashable, Sendable {
+struct LyricLine: Identifiable, Hashable, Codable, Sendable {
     var id: Int
     /// When the line is sung, or nil for untimed lyrics.
     var time: TimeInterval?
     var text: String
 }
 
-struct Lyrics: Sendable {
+struct Lyrics: Codable, Sendable {
     var lines: [LyricLine]
     var synced: Bool
     var source: String

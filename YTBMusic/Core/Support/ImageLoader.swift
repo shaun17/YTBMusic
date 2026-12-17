@@ -49,6 +49,11 @@ actor ImageLoader {
                 let shown = u.host?.hasSuffix("ytimg.com") == true ? Self.trimmingBlackBorders(image) : image
                 return await shown.byPreparingForDisplay() ?? shown
             }
+            // Offline, or not to be had: the cover kept with a cached song.
+            if let kept = CoverStore.image(for: url) {
+                let shown = url.host?.hasSuffix("ytimg.com") == true ? Self.trimmingBlackBorders(kept) : kept
+                return await shown.byPreparingForDisplay() ?? shown
+            }
             return nil
         }
         inFlight[url] = task
