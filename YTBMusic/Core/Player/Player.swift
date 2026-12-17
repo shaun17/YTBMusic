@@ -96,7 +96,7 @@ final class Player {
     }
 
     /// What to ask for: Premium's 256 kbps where the account has it.
-    var quality: AudioQuality = AudioQuality(rawValue: UserDefaults.standard.string(forKey: "audioQuality") ?? "") ?? .high {
+    var quality: AudioQuality = AudioQuality(rawValue: UserDefaults.standard.string(forKey: "audioQuality") ?? "") ?? .standard {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: "audioQuality") }
     }
     /// Whether the song playing streams at 256 kbps, once it plays.
@@ -133,7 +133,17 @@ final class Player {
 
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var upcoming: ArraySlice<Track> { queue.indices.contains(index) ? queue[(index + 1)...] : [] }
-    var hasNext: Bool { index + 1 < queue.count || repeatMode == .all || goesOn }
+    var hasNext: Bool {
+        QueueStep.next(after: index, count: queue.count, wraps: repeatMode == .all, playable: playableAt) != nil
+            || (goesOn && !network.isOffline)
+    }
+
+    /// Whether a song can play now: offline, only what is all on disk.
+    func canPlay(_ track: Track) -> Bool {
+        !track.unplayable && (!network.isOffline || !cacheIndex.isLoaded || cacheIndex.isCached(track.id))
+    }
+
+    private func playableAt(_ i: Int) -> Bool { canPlay(queue[i]) }
 
     /// Whether songs come after the queue's last, unasked.
     private var goesOn: Bool {
@@ -142,6 +152,12 @@ final class Player {
     }
 
     @ObservationIgnored private let player = AVPlayer()
+    @ObservationIgnored private let network = AppNetwork.shared
+    @ObservationIgnored private let cacheIndex = AudioCacheIndex.shared
+    /// Skips the song that stalls offline, a few seconds on.
+    @ObservationIgnored private var stallTask: Task<Void, Never>?
+    /// What the song playing is kept on disk by.
+    @ObservationIgnored private var currentKey: String?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var controlObservation: NSKeyValueObservation?
@@ -192,6 +208,9 @@ final class Player {
             let options = (info?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init) ?? []
             MainActor.assumeIsolated { self?.interrupted(type, options) }
         }
+        nc.addObserver(forName: .networkStatusChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.networkChanged() }
+        }
         nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             // Headphones unplugged: stop rather than play out loud.
@@ -210,9 +229,17 @@ final class Player {
         let playable = tracks.filter { !$0.unplayable }
         guard !playable.isEmpty else { return }
         let startID = tracks.indices.contains(start) ? tracks[start].id : playable[0].id
+        // Offline, from the first that is cached: the list stays whole, the
+        // rest playing once the network is back.
+        guard let first = QueueStep.start(at: playable.firstIndex { $0.id == startID } ?? 0, count: playable.count,
+                                          playable: { canPlay(playable[$0]) })
+        else {
+            errorMessage = "这些歌还没有缓存，联网后才能播放"
+            return
+        }
         stopStation()
         queue = playable
-        index = playable.firstIndex { $0.id == startID } ?? 0
+        index = first
         load(autoplay: true)
     }
 
@@ -291,7 +318,7 @@ final class Player {
     }
 
     func jump(to i: Int) {
-        guard queue.indices.contains(i) else { return }
+        guard queue.indices.contains(i), canPlay(queue[i]) else { return }
         index = i
         load(autoplay: true)
     }
@@ -352,11 +379,11 @@ final class Player {
     }
 
     func previous() {
-        if position > 3 || index == 0 {
+        guard position <= 3, let i = QueueStep.previous(before: index, playable: playableAt) else {
             seek(to: 0)
             return
         }
-        index -= 1
+        index = i
         load(autoplay: true)
     }
 
@@ -377,19 +404,19 @@ final class Player {
         isScrubbing = on
     }
 
-    private func advance(auto: Bool) {
-        if auto, repeatMode == .one {
+    /// To the next song that can play. `skipping` the one that couldn't,
+    /// rather than one ended, even repeating one goes on.
+    private func advance(auto: Bool, skipping: Bool = false) {
+        if auto, repeatMode == .one, !skipping {
             endedItem = nil
             seek(to: 0)
             player.play()
             return
         }
         let autoplay = auto || isPlaying || player.currentItem == nil
-        if index + 1 < queue.count {
-            index += 1
-        } else if repeatMode == .all, !queue.isEmpty {
-            index = 0
-        } else if goesOn {
+        if let i = QueueStep.next(after: index, count: queue.count, wraps: repeatMode == .all, playable: playableAt) {
+            index = i
+        } else if goesOn, !network.isOffline {
             // The station's next songs are on their way: this one shows as
             // loading till they come, rather than as stopped, and the ended
             // item's own pause is not taken for one.
@@ -402,6 +429,9 @@ final class Player {
             extendStation()
             return
         } else {
+            if network.isOffline, index + 1 < queue.count || goesOn {
+                errorMessage = "后面的歌还没有缓存，联网后才能继续"
+            }
             stopAtEnd()
             return
         }
@@ -425,7 +455,9 @@ final class Player {
         loadStarted = .now
         #endif
         loadTask?.cancel()
+        stallTask?.cancel()
         advancesOnRadio = false
+        currentKey = nil
         guard let track = current else {
             player.replaceCurrentItem(with: nil)
             isPlaying = false
@@ -460,11 +492,20 @@ final class Player {
                 print("[timing] \(track.id) stream resolved +\(Self.elapsed(loadStarted))ms")
                 #endif
                 guard !Task.isCancelled, current?.id == track.id else { return }
+                // Kept with its audio, to be listed offline.
+                currentKey = stream.key
+                AudioCache.describe(current ?? track, key: stream.key)
                 start(stream, autoplay: autoplay, at: startAt)
                 failuresInARow = 0
                 prefetchNext()
             } catch {
                 guard !Task.isCancelled, current?.id == track.id else { return }
+                // For want of the network: if it is gone (a plane's Wi-Fi,
+                // say), the cached songs play on, and no more wait like this.
+                if error.isNetworkFailure, !network.isOffline {
+                    _ = await network.verify()
+                    guard !Task.isCancelled, current?.id == track.id else { return }
+                }
                 failed(track, error)
             }
         }
@@ -513,10 +554,14 @@ final class Player {
         isLoading = false
         isBuffering = false
         failuresInARow += 1
-        errorMessage = "《\(track.title)》\(error.localizedDescription)"
+        // Offline, a song not cached is passed over without a word, and
+        // the next cached one plays: only a run of them stops the queue.
+        let missing = if case .notCached? = error as? MusicError { true } else { false }
+        let passedOver = network.isOffline && (missing || error.isNetworkFailure)
+        errorMessage = passedOver ? MusicError.notCached.localizedDescription : "《\(track.title)》\(error.localizedDescription)"
         // A song that won't stream is skipped, but not endlessly.
-        if isPlaying, failuresInARow < 3, index + 1 < queue.count || goesOn {
-            advance(auto: true)
+        if isPlaying, failuresInARow < (passedOver ? 10 : 3), hasNext {
+            advance(auto: true, skipping: true)
         } else {
             isPlaying = false
             updateNowPlaying()
@@ -527,6 +572,12 @@ final class Player {
     /// is asked for again, once, and goes on where it was.
     private func itemFailed(_ item: AVPlayerItem, _ error: Error?) {
         guard item === player.currentItem, let track = current else { return }
+        // Offline, the rest of a song not all on disk can't come: the next
+        // cached one plays.
+        if network.isOffline, AudioCache.bestComplete(track.id) == nil {
+            failed(track, MusicError.notCached)
+            return
+        }
         streams[AudioStream.cacheKey(track.id, hq: false)] = nil
         streams[AudioStream.cacheKey(track.id, hq: true)] = nil
         if !retriedExpired {
@@ -539,10 +590,15 @@ final class Player {
         failed(track, error ?? MusicError.unavailable(nil))
     }
 
-    /// Where a song streams from: from disk if all of it is there, else
+    /// Where a song streams from: from disk if all of it is there (at
+    /// 256 kbps even when 128 is asked for: it costs nothing), else
     /// Premium's 256 kbps when wanted and the account has it, else anyone's
-    /// 128 kbps.
+    /// 128 kbps. Offline, from disk or not at all.
     private func stream(for id: String) async throws -> AudioStream {
+        if network.isOffline {
+            if let local = AudioCache.bestComplete(id) { return local }
+            throw MusicError.notCached
+        }
         let wantHQ = quality == .high && Auth.shared.isSignedIn && hasPremium != false
         if quality == .high, Auth.shared.isSignedIn, hasPremium == false {
             premiumIssues[id] = noMembership
@@ -558,6 +614,11 @@ final class Player {
                 premiumMisses = 0
                 premiumIssues[id] = nil
                 return keep(s)
+            } catch let error where error.isNetworkFailure {
+                // Not Premium's doing: the 128 kbps on disk, if there is one,
+                // and nothing said against the account.
+                if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: false)) { return local }
+                throw error
             } catch YTMusic.PremiumError.noMembership {
                 // Asked no more until the account changes, or the app restarts.
                 noMembership = true
@@ -573,6 +634,8 @@ final class Player {
                 // The player's script changed, or the network: 128 kbps for this one.
                 premiumFellBack(id, "取 256k 时出错：\(error.localizedDescription)")
             }
+        } else if let local = AudioCache.bestComplete(id) {
+            return local
         }
         if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: false)) { return local }
         if let s = fresh(AudioStream.cacheKey(id, hq: false)) { return s }
@@ -613,7 +676,7 @@ final class Player {
     /// this one plays, once this one is under way; and its cover, so the
     /// players change picture with the title.
     private func prefetchNext() {
-        guard index + 1 < queue.count else { return }
+        guard !network.isOffline, index + 1 < queue.count else { return }
         let next = queue[index + 1]
         let id = next.id
         Task {
@@ -656,6 +719,7 @@ final class Player {
     /// A few songs from the end, the station is asked for more; two from
     /// the end of a list, autoplay takes it on.
     private func extendStationIfNeeded() {
+        guard !network.isOffline else { return }
         let left = queue.count - index - 1
         if station == nil, autoplay, repeatMode != .all, left < 2 { startAutoplay() }
         if station != nil, left < 5 { extendStation() }
@@ -749,6 +813,7 @@ final class Player {
             queue[i] = fuller
             if case .radio(let seed) = station, seed.id == t.id { station = .radio(fuller) }
             if i == index {
+                if let currentKey { AudioCache.describe(fuller, key: currentKey) }
                 if duration == 0 { duration = fuller.duration ?? 0 }
                 artworkTrackID = nil
                 updateNowPlaying()
@@ -789,6 +854,7 @@ final class Player {
         if player.currentItem?.status == .failed { return }
         switch player.timeControlStatus {
         case .playing:
+            stallTask?.cancel()
             isPlaying = true
             isBuffering = false
         case .waitingToPlayAtSpecifiedRate:
@@ -803,13 +869,42 @@ final class Player {
             // Set to play, and waiting for the sound to come.
             isPlaying = true
             isBuffering = true
+            skipIfStalledOffline()
         case .paused:
+            stallTask?.cancel()
             isBuffering = false
             isPlaying = false
         @unknown default:
             break
         }
         updateNowPlaying()
+    }
+
+    /// Offline, a song not all on disk stops where its download did: a few
+    /// seconds on, still waiting, the next cached one plays.
+    private func skipIfStalledOffline() {
+        stallTask?.cancel()
+        guard network.isOffline, let track = current, AudioCache.bestComplete(track.id) == nil else { return }
+        stallTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, current?.id == track.id, network.isOffline,
+                  player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            else { return }
+            advance(auto: true, skipping: true)
+        }
+    }
+
+    /// Offline, a song stalled for want of the network is passed; back
+    /// online, the downloads go on, and the next song is fetched ahead.
+    private func networkChanged() {
+        if network.isOffline {
+            if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { skipIfStalledOffline() }
+        } else {
+            stallTask?.cancel()
+            AudioDownload.resumeAll()
+            if player.currentItem != nil { prefetchNext() }
+            Task { await cacheIndex.describeUntitled() }
+        }
     }
 
     private func itemEnded(_ item: AVPlayerItem?) {

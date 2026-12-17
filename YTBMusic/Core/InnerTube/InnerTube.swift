@@ -79,6 +79,7 @@ enum InnerTube {
     /// don't each wait on a TLS handshake: the player API's host, and the
     /// visitorData behind it.
     static func warmUp() {
+        guard !AppNetwork.isOfflineNow else { return }
         Task.detached(priority: .utility) {
             _ = await Visitor.shared.data()
             var req = URLRequest(url: URL(string: "https://www.youtube.com/generate_204")!)
@@ -88,13 +89,15 @@ enum InnerTube {
     }
 
     /// Sends body with the context client makes, and tries once more with
-    /// fresh visitorData if YouTube refuses the one it had.
+    /// fresh visitorData if YouTube refuses the one it had. Offline, nothing
+    /// is sent; a request that never reached YouTube says so to AppNetwork.
     private static func post(
         _ url: URL,
         _ body: [String: Any],
         signed: Bool = false,
         client: (String?) -> ([String: Any], [String: String])
     ) async throws -> JNode {
+        guard !AppNetwork.isOfflineNow else { throw MusicError.offline }
         var lastError: Error = MusicError.empty
         for _ in 0..<2 {
             let vd = await Visitor.shared.data()
@@ -109,7 +112,19 @@ enum InnerTube {
             if let vd { request.setValue(vd, forHTTPHeaderField: "X-Goog-Visitor-Id") }
             if signed { Auth.shared.sign(&request, origin: "https://music.youtube.com") }
 
-            let (data, response) = try await session.data(for: request)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await session.data(for: request)
+            } catch {
+                AppNetwork.report(error)
+                throw error
+            }
+            // Sent to another site: a captive Wi-Fi's sign-in page.
+            if let site = response.url?.site, site != url.site {
+                AppNetwork.report(MusicError.captive)
+                throw MusicError.captive
+            }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if signed, let http = response as? HTTPURLResponse,
                let fields = http.allHeaderFields as? [String: String], fields.keys.contains(where: { $0.lowercased() == "set-cookie" }) {
@@ -117,6 +132,8 @@ enum InnerTube {
             }
             let json = try? JNode.decode(data)
             if status == 200, let json { return json }
+            // Not what the API answers: a captive Wi-Fi, or YouTube changed.
+            if status == 200 { AppNetwork.check() }
             lastError = MusicError.http(status, json?["error", "message"].string)
             guard status == 401 || status == 403, let vd else { break }
             await Visitor.shared.drop(vd)

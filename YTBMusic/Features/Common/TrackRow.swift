@@ -8,6 +8,8 @@ struct TrackRow: View {
     let track: Track
     var leading: Leading = .artwork
     var showsDuration = true
+    /// Takes the song out of somewhere (the cache): offered on a swipe.
+    var remove: (() -> Void)? = nil
     let action: () -> Void
 
     @Environment(Player.self) private var player
@@ -43,16 +45,20 @@ struct TrackRow: View {
                 }
             }
             .contentShape(Rectangle())
-            .opacity(track.unplayable ? 0.4 : 1)
+            // Offline, what isn't cached shows as what won't play.
+            .opacity(player.canPlay(track) ? 1 : 0.4)
         }
         .buttonStyle(.plain)
-        .disabled(track.unplayable)
+        .disabled(!player.canPlay(track))
         .contextMenu { TrackMenu(track: track) }
         .swipeActions(edge: .leading) {
             Button("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext(track) }
                 .tint(.indigo)
         }
         .swipeActions(edge: .trailing) {
+            if let remove {
+                Button("删除", systemImage: "trash", role: .destructive, action: remove)
+            }
             Button("加入队列", systemImage: "text.append") { player.enqueue(track) }
                 .tint(.orange)
         }

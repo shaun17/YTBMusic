@@ -435,8 +435,10 @@ struct QueuePanel: View {
                             Spacer()
                         }
                         .contentShape(Rectangle())
+                        .opacity(player.canPlay(t) ? 1 : 0.4)
                     }
                     .buttonStyle(.plain)
+                    .disabled(!player.canPlay(t))
                     .listRowBackground(Color.clear)
                     .listRowSeparatorTint(.white.opacity(0.12))
                 }

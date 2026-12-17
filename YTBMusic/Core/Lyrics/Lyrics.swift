@@ -39,6 +39,7 @@ enum LyricsService {
     }
 
     static func lyrics(for track: Track) async -> Lyrics? {
+        guard !AppNetwork.isOfflineNow else { return nil }
         async let youtube = try? YTMusic.lyrics(track.id)
         let (title, artist) = query(for: track)
         if !title.isEmpty, !artist.isEmpty,

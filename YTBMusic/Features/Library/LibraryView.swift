@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum LibraryRoute: Hashable {
-    case history, artists, albums
+    case history, artists, albums, cached
 }
 
 struct LibraryView: View {
@@ -28,24 +28,43 @@ struct LibraryView: View {
                 case .history: HistoryView()
                 case .artists: FollowedArtistsView()
                 case .albums: SavedAlbumsView()
+                case .cached: CachedSongsView()
                 }
             }
         }
     }
 
     private var signedOut: some View {
-        ContentUnavailableView {
-            Label("登录 YouTube", systemImage: "person.crop.circle")
-        } description: {
-            Text("登录后能看到你的歌单、喜欢的歌曲、播放记录和关注的歌手，首页推荐也会按你的口味来。")
-        } actions: {
-            Button("登录") { router.showsLogin = true }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-            Text("第三方客户端登录 Google 账号有一定风控风险，介意的话可以用小号。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        List {
+            Section { cachedLink }
+            Section {
+                ContentUnavailableView {
+                    Label("登录 YouTube", systemImage: "person.crop.circle")
+                } description: {
+                    Text("登录后能看到你的歌单、喜欢的歌曲、播放记录和关注的歌手，首页推荐也会按你的口味来。")
+                } actions: {
+                    Button("登录") { router.showsLogin = true }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                    Text("第三方客户端登录 Google 账号有一定风控风险，介意的话可以用小号。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .listRowBackground(Color.clear)
+            }
+        }
+    }
+
+    /// The songs on disk: there signed in or not, and what plays offline.
+    private var cachedLink: some View {
+        NavigationLink(value: LibraryRoute.cached) {
+            LabeledContent {
+                let count = AudioCacheIndex.shared.tracks.count
+                if count > 0 { Text(count, format: .number) }
+            } label: {
+                Label("已缓存", systemImage: "arrow.down.circle")
+            }
         }
     }
 
@@ -65,6 +84,7 @@ struct LibraryView: View {
                 .padding(.vertical, 4)
             }
             Section {
+                cachedLink
                 NavigationLink(value: Route.playlist(YTMusic.likedPlaylistID)) {
                     // The count as the row's value, not a badge: a badge
                     // goes after the chevron and pushes it out of line.

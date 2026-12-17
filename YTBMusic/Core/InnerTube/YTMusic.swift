@@ -362,6 +362,13 @@ enum YTMusic {
 
     // MARK: Radio
 
+    /// Songs by their video IDs, as a queue lists them, in one request: for
+    /// what the cache kept without saying what it is. A few dozen at a time.
+    static func tracks(ids: [String]) async throws -> [Track] {
+        let resp = try await InnerTube.call("music/get_queue", ["videoIds": ids])
+        return Parse.tracks(resp["queueDatas"].array.map { $0["content"] })
+    }
+
     /// The songs of a radio started from a track, the track first, and a
     /// token for more.
     static func radio(from videoID: String, token: String? = nil) async throws -> (tracks: [Track], next: String?) {

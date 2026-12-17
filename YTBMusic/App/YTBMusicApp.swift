@@ -8,6 +8,8 @@ struct YTBMusicApp: App {
     init() {
         // Early: the watch's message may be what launched the app.
         WatchLink.shared.activate()
+        // Watching the network from the start: offline, nothing is asked of it.
+        _ = AppNetwork.shared
     }
 
     var body: some Scene {
@@ -46,6 +48,7 @@ struct RootView: View {
             }
         }
         .task { await Session.shared.restore() }
+        .task { await AudioCacheIndex.shared.load() }
         #if DEBUG
         .task { DebugScene.run(router: router, player: player) }
         #endif
@@ -82,7 +85,8 @@ struct ToastOverlay: ViewModifier {
     @Environment(Router.self) private var router
     @Environment(Session.self) private var session
 
-    private var message: String? { player.errorMessage ?? router.toast ?? session.notice }
+    private var network: AppNetwork { .shared }
+    private var message: String? { player.errorMessage ?? router.toast ?? session.notice ?? network.notice }
 
     func body(content: Content) -> some View {
         content
@@ -93,8 +97,10 @@ struct ToastOverlay: ViewModifier {
                             player.errorMessage = nil
                         } else if router.toast != nil {
                             router.toast = nil
-                        } else {
+                        } else if session.notice != nil {
                             session.notice = nil
+                        } else {
+                            network.notice = nil
                         }
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -151,10 +157,25 @@ struct SettingsView: View {
         ("KR", "韩国"), ("SG", "新加坡"), ("GB", "英国"),
     ]
 
+    private var offlineNote: String {
+        let base = "打开后只播放已缓存的歌，不使用任何流量。机上 Wi-Fi 没付费这类连着却上不了网的情况，App 会自动识别。"
+        let network = AppNetwork.shared
+        if network.manualOffline { return base }
+        if !network.systemOnline { return base + "\n现在没有网络，只播放已缓存的歌。" }
+        if network.unreachable { return base + "\n现在网络不通，只播放已缓存的歌；恢复后会自动切回。" }
+        return base
+    }
+
     var body: some View {
         @Bindable var player = player
+        @Bindable var network = AppNetwork.shared
         NavigationStack {
             Form {
+                Section {
+                    Toggle("离线模式", isOn: $network.manualOffline)
+                } footer: {
+                    Text(offlineNote)
+                }
                 Section {
                     Picker("曲库地区", selection: $region) {
                         ForEach(regions, id: \.0) { Text($0.1).tag($0.0) }

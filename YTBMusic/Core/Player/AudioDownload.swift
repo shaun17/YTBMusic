@@ -27,8 +27,18 @@ final class AudioDownload: @unchecked Sendable {
     private var directURL: URL?
     private var gain = 0.0
     private var duration: TimeInterval?
+    /// The song, as the player knows it: kept with the audio, to list it
+    /// among the cached when offline.
+    private var track: Track?
+    private var pinned: Bool?
     private var inFlight: Set<Int> = []
     private var retries: [Int: Int] = [:]
+    /// Seconds waited after the network failed, before asking again: up to 8.
+    private var backoff: TimeInterval = 0
+    /// Nothing asked before then, the network having failed.
+    private var resumeAt: DispatchTime?
+    /// The index was told the song is all here.
+    private var announced = false
     /// The chunk a reader wants next; with one, the whole song comes in.
     private var cursor: Int?
     /// Chunks to fetch with nobody reading.
@@ -63,6 +73,28 @@ final class AudioDownload: @unchecked Sendable {
         }
     }
 
+    /// Takes the download for id out of the registry, made if there was
+    /// none: what asks for id next gets a new one.
+    fileprivate static func take(_ id: String) -> AudioDownload {
+        lock.withLock {
+            let d = registry[id] ?? AudioDownload(id: id)
+            registry[id] = nil
+            return d
+        }
+    }
+
+    /// The network is back: what waited for it goes on.
+    static func resumeAll() {
+        let all = lock.withLock { Array(registry.values) }
+        for d in all {
+            d.queue.async {
+                d.resumeAt = nil
+                d.backoff = 0
+                d.pump()
+            }
+        }
+    }
+
     static let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15
@@ -83,6 +115,8 @@ final class AudioDownload: @unchecked Sendable {
             directURL = nil
             error = nil
             retries = [:]
+            backoff = 0
+            resumeAt = nil
             gain = stream.gain
             duration = stream.duration
             if size == 0, let s = stream.size, s > 0 { open(size: s) }
@@ -97,6 +131,26 @@ final class AudioDownload: @unchecked Sendable {
             prefetchUntil = max(prefetchUntil, n)
             pump()
         }
+    }
+
+    /// Keeps the song's title, artists and cover with its audio, on disk
+    /// already or once it is; `played`, as it plays.
+    func describe(_ track: Track, played: Bool = true) {
+        queue.async { [self] in
+            self.track = track
+            if file != nil {
+                saveMeta()
+                if isComplete { Self.indexDescribed(id, track, played) }
+            } else if var meta = AudioCache.readMeta(id) {
+                meta.track = track
+                AudioCache.writeMeta(meta, id)
+                if meta.isComplete { Self.indexDescribed(id, track, played) }
+            }
+        }
+    }
+
+    private static func indexDescribed(_ key: String, _ track: Track, _ played: Bool) {
+        Task { @MainActor in AudioCacheIndex.shared.didDescribe(key, track: track, played: played) }
     }
 
     func observe(_ f: @escaping () -> Void) -> UUID {
@@ -184,7 +238,10 @@ final class AudioDownload: @unchecked Sendable {
     // MARK: Fetching
 
     private func pump() {
-        guard url != nil, error == nil, size > 0 else { return }
+        // Offline, what is wanted waits: the network's return resumes it.
+        guard url != nil, error == nil, size > 0, !AppNetwork.isOfflineNow else { return }
+        if let resumeAt, resumeAt > .now() { return }
+        resumeAt = nil
         while inFlight.count < 2, let c = nextChunk() { fetch(c) }
     }
 
@@ -219,19 +276,30 @@ final class AudioDownload: @unchecked Sendable {
         inFlight.remove(c)
         guard file != nil else { return }
         let status = resp?.statusCode ?? 0
-        if let data, status == 206, Int64(data.count) == length {
+        // Answered from another site than the stream's: a captive Wi-Fi.
+        let foreign = resp?.url.map { $0.site != url?.site } ?? false
+        if let data, status == 206, Int64(data.count) == length, !foreign {
             if directURL == nil, let final = resp?.url, final.host != url?.host { directURL = final }
             write(data, at: start)
             have[c] = true
             retries[c] = nil
+            backoff = 0
             saveMeta()
             if isComplete { completed() }
-        } else if let data, status == 200, Int64(data.count) == size {
+        } else if let data, status == 200, Int64(data.count) == size, !foreign {
             // The whole of it, the range ignored.
             write(data, at: 0)
             have = Array(repeating: true, count: have.count)
             saveMeta()
             completed()
+        } else if foreign || err?.isNetworkFailure == true {
+            // The network, not the song: asked again in a while, or once the
+            // network is back, the tries not counted.
+            AppNetwork.report(foreign ? MusicError.captive : err ?? MusicError.captive)
+            directURL = nil
+            backoff = min(max(backoff * 2, 1), 8)
+            resumeAt = .now() + backoff
+            queue.asyncAfter(deadline: .now() + backoff) { [weak self] in self?.pump() }
         } else if status == 403 || status == 410 {
             // The URL expired: the player asks for another.
             error = MusicError.unavailable("音频地址已过期")
@@ -256,22 +324,16 @@ final class AudioDownload: @unchecked Sendable {
 
     // MARK: Disk
 
-    private struct Meta: Codable {
-        var size: Int64
-        var gain: Double
-        var duration: TimeInterval?
-        var chunks: [Bool]
-    }
-
     private func open(size: Int64) {
         let fileURL = AudioCache.fileURL(id)
         let count = Int((size + Self.chunkSize - 1) / Self.chunkSize)
         var kept = Array(repeating: false, count: count)
-        if let data = try? Data(contentsOf: AudioCache.metaURL(id)),
-           let meta = try? JSONDecoder().decode(Meta.self, from: data),
+        if let meta = AudioCache.readMeta(id),
            meta.size == size, meta.chunks.count == count,
            FileManager.default.fileExists(atPath: fileURL.path) {
             kept = meta.chunks
+            track = track ?? meta.track
+            pinned = meta.pinned
         } else {
             FileManager.default.createFile(atPath: fileURL.path, contents: nil)
         }
@@ -283,6 +345,7 @@ final class AudioDownload: @unchecked Sendable {
         file = handle
         self.size = size
         have = kept
+        announced = isComplete
         AudioCache.touch(id)
     }
 
@@ -296,14 +359,17 @@ final class AudioDownload: @unchecked Sendable {
     }
 
     private func saveMeta() {
-        let meta = Meta(size: size, gain: gain, duration: duration, chunks: have)
-        if let data = try? JSONEncoder().encode(meta) {
-            try? data.write(to: AudioCache.metaURL(id), options: .atomic)
-        }
+        let meta = AudioCache.Meta(size: size, gain: gain, duration: duration, chunks: have, track: track, pinned: pinned)
+        AudioCache.writeMeta(meta, id)
     }
 
     private func completed() {
         try? file?.synchronize()
+        if !announced {
+            announced = true
+            let (key, track, bytes) = (id, track, size)
+            Task { @MainActor in AudioCacheIndex.shared.didComplete(key, track: track, bytes: bytes) }
+        }
         DispatchQueue.global(qos: .utility).async { AudioCache.trim() }
     }
 
@@ -312,11 +378,21 @@ final class AudioDownload: @unchecked Sendable {
         file = nil
     }
 
+    /// Lets go of the song, taken out of the cache: its files go, and the
+    /// reads waiting for it fail.
+    fileprivate func discard() {
+        closeFile()
+        url = nil
+        let waiting = waiters
+        waiters = []
+        for w in waiting { w.done(nil) }
+        try? FileManager.default.removeItem(at: AudioCache.fileURL(id))
+        try? FileManager.default.removeItem(at: AudioCache.metaURL(id))
+    }
+
     /// The song as played from disk, if all of it is there.
     fileprivate static func completeStream(_ id: String) -> AudioStream? {
-        guard let data = try? Data(contentsOf: AudioCache.metaURL(id)),
-              let meta = try? JSONDecoder().decode(Meta.self, from: data),
-              !meta.chunks.isEmpty, !meta.chunks.contains(false),
+        guard let meta = AudioCache.readMeta(id), meta.isComplete,
               FileManager.default.fileExists(atPath: AudioCache.fileURL(id).path)
         else { return nil }
         AudioCache.touch(id)
@@ -329,6 +405,15 @@ final class AudioDownload: @unchecked Sendable {
 enum AudioCache {
     static let limit: Int64 = 800 << 20
 
+    /// A song all on disk, as the index lists it.
+    struct Entry: Sendable {
+        var key: String
+        var track: Track?
+        var bytes: Int64
+        var used: Date
+        var pinned: Bool
+    }
+
     static let directory: URL = {
         let dir = URL.cachesDirectory.appending(path: "audio", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -338,8 +423,52 @@ enum AudioCache {
     static func fileURL(_ id: String) -> URL { directory.appending(path: "\(id).m4a") }
     static func metaURL(_ id: String) -> URL { directory.appending(path: "\(id).json") }
 
+    static func readMeta(_ id: String) -> Meta? {
+        guard let data = try? Data(contentsOf: metaURL(id)) else { return nil }
+        return try? JSONDecoder().decode(Meta.self, from: data)
+    }
+
+    static func writeMeta(_ meta: Meta, _ id: String) {
+        if let data = try? JSONEncoder().encode(meta) {
+            try? data.write(to: metaURL(id), options: .atomic)
+        }
+    }
+
     /// The song as played from disk, if all of it is there.
     static func complete(_ id: String) -> AudioStream? { AudioDownload.completeStream(id) }
+
+    /// A song all on disk at either quality, 256 kbps first: played from
+    /// there whatever quality is asked for, as it costs nothing.
+    static func bestComplete(_ videoID: String) -> AudioStream? {
+        complete(AudioStream.cacheKey(videoID, hq: true)) ?? complete(AudioStream.cacheKey(videoID, hq: false))
+    }
+
+    /// Keeps track with the song kept at key; `played`, as it plays, which
+    /// makes it the latest played.
+    static func describe(_ track: Track, key: String, played: Bool = true) {
+        AudioDownload.shared(key).describe(track, played: played)
+    }
+
+    /// Takes a song out, at both qualities.
+    static func remove(_ videoID: String) {
+        for key in [AudioStream.cacheKey(videoID, hq: false), AudioStream.cacheKey(videoID, hq: true)] {
+            let d = AudioDownload.take(key)
+            d.queue.async { d.discard() }
+        }
+    }
+
+    /// The songs all on disk.
+    static func scan() -> [Entry] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.compactMap { u -> Entry? in
+            let key = u.deletingPathExtension().lastPathComponent
+            guard let meta = readMeta(key), meta.isComplete,
+                  let v = try? fileURL(key).resourceValues(forKeys: [.contentModificationDateKey])
+            else { return nil }
+            return Entry(key: key, track: meta.track, bytes: meta.size,
+                         used: v.contentModificationDate ?? .distantPast, pinned: meta.pinned ?? false)
+        }
+    }
 
     static func touch(_ id: String) {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL(id).path)
@@ -354,10 +483,15 @@ enum AudioCache {
             return (u, v.contentModificationDate ?? .distantPast, Int64(v.totalFileAllocatedSize ?? 0))
         }.sorted { $0.1 < $1.1 }
         var total = songs.reduce(0) { $0 + $1.2 }
+        var removed: [String] = []
         for (u, _, bytes) in songs where total > limit {
             try? fm.removeItem(at: u)
             try? fm.removeItem(at: u.deletingPathExtension().appendingPathExtension("json"))
+            removed.append(u.deletingPathExtension().lastPathComponent)
             total -= bytes
+        }
+        if !removed.isEmpty {
+            Task { @MainActor in AudioCacheIndex.shared.didRemove(removed) }
         }
     }
 

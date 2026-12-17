@@ -23,17 +23,22 @@
 		4ACFCDEB5992AAC1C0177ADB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 62ED0D951FAB2B3CCB09362E /* Assets.xcassets */; };
 		4B0A83AA3BD94B96AD2399EA /* AlbumsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10203F323BE548CF8FD8830B /* AlbumsView.swift */; };
 		517EE7E109B7D6D8AB010FAD /* ItemViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5FD8B1A12754A5336EF5245 /* ItemViews.swift */; };
+		5788C49616EA10F32B3D17FA /* AudioCacheMeta.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E465D3E67B5974842611CC6 /* AudioCacheMeta.swift */; };
 		5D7CABE5C0D72FA3303EF5B2 /* Artwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ABF542073BF673AAE76DAF8 /* Artwork.swift */; };
 		6467E9A2EB7E5CFACD77A141 /* yt.solver.lib.min.js in Resources */ = {isa = PBXBuildFile; fileRef = D269641E6DE20178F3EA447D /* yt.solver.lib.min.js */; };
+		6A4475B7AD2FD4118BDB653E /* AppNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D7DDCA10FEBFBA955CE4588 /* AppNetwork.swift */; };
 		6C0380DB23459AF12FF17A72 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EBB8D347D74FDE61C86A715 /* Library.swift */; };
+		6E3797EAAF82E9BB3E4786C9 /* OfflineCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 255F8141F70D95E4C92A6649 /* OfflineCacheTests.swift */; };
 		6F45E1857F7BDFB54281D3AC /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35549B86FEE8552446AC3781 /* PhoneLink.swift */; };
 		70C5E0373063C3227B273E9A /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9DCD602457B589369AE1264 /* HomeView.swift */; };
+		7B7D89E9758A81E1B1F7E4A7 /* QueueStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41F5B5E926D4822CF957FA8 /* QueueStep.swift */; };
 		7F2030717B1DA552521D3FAE /* DebugScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4809AED7CFBF7DCE770153C7 /* DebugScene.swift */; };
 		85EF2E335DF521F4ED26447F /* WatchMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8D82899313E308BAC08B72C /* WatchMessages.swift */; };
 		8845BF240C33482F7E5854A4 /* VERSION.txt in Resources */ = {isa = PBXBuildFile; fileRef = 011F9442ECF955556D4CAB0C /* VERSION.txt */; };
 		938051B7788A005FA9542D7E /* YTMusic.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F1F6A38C2C3652B0DD23A43 /* YTMusic.swift */; };
 		9C6E50DE542EBBFC5C4420CA /* Cipher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 902DC0D0AC4552F08AF40939 /* Cipher.swift */; };
 		9E2E0D9DC5362457B3CCE607 /* Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66DA534F42E9D6D0BD92555A /* Session.swift */; };
+		9F585DCB2AF1F10A8D2C4BBC /* AudioCacheIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AE5DB2A0C6D5F3E5E3117F /* AudioCacheIndex.swift */; };
 		A23EA712241A131FBF3F50AF /* YTBMusicApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02159C224A20410D4C5EFBF5 /* YTBMusicApp.swift */; };
 		A5D814F419F02C1866D63E51 /* RecentAlbums.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A8A7DEBBE8FB3C602D3788F /* RecentAlbums.swift */; };
 		A7BE31BCABCAFEE34762DE8A /* Player.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D26B91BAC7A687B6114CCC1 /* Player.swift */; };
@@ -43,9 +48,11 @@
 		AFF57A43905773A293EB2530 /* ImageLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 862E8B3C11A4176717371AD4 /* ImageLoader.swift */; };
 		B08664D7BC7FD87E0C08A1BB /* TrackRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDA860A576F13085A682C3B4 /* TrackRow.swift */; };
 		B52106771BEA0481C5652213 /* Router.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93F422F5ADE83BD6643C894D /* Router.swift */; };
+		C82E7A72015A3053CB8B16FA /* QueueStepTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A0D80D6ED453D8DA0852AB6 /* QueueStepTests.swift */; };
 		D4125DEAB3EF2EACB7FB5142 /* Lyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C241CA9DC6DCD20FBC804210 /* Lyrics.swift */; };
 		D90893721E0FBEFAC8E70C49 /* yt.solver.core.js in Resources */ = {isa = PBXBuildFile; fileRef = C43B6933D214E91536C0B350 /* yt.solver.core.js */; };
 		DA43840C942CB93D4E499843 /* YTBMusicWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = B771F0178A682BEBDE61852D /* YTBMusicWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E99F77F798F675328BB099F1 /* CachedSongsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8D117DFEF008FADD0E3079 /* CachedSongsView.swift */; };
 		EB0A9DE282A3DF8855D3C589 /* YTBMusicWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8743CA45B024AB70823D45FD /* YTBMusicWatchApp.swift */; };
 		F1C9CE838BE7F99B3575BB58 /* Auth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7119DFC7EDC0FD7E6CE55D43 /* Auth.swift */; };
 /* End PBXBuildFile section */
@@ -57,6 +64,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = A43F0E5ABF52F4FBC45E6A4F;
 			remoteInfo = YTBMusicWatch;
+		};
+		F206DC80500508DA971F9294 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 9FF37D33A88E4E6EAB4D59F4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2643A04A607CE30ACC2E0FF6;
+			remoteInfo = YTBMusic;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -77,11 +91,15 @@
 /* Begin PBXFileReference section */
 		011F9442ECF955556D4CAB0C /* VERSION.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = VERSION.txt; sourceTree = "<group>"; };
 		02159C224A20410D4C5EFBF5 /* YTBMusicApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YTBMusicApp.swift; sourceTree = "<group>"; };
+		0E465D3E67B5974842611CC6 /* AudioCacheMeta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCacheMeta.swift; sourceTree = "<group>"; };
 		10203F323BE548CF8FD8830B /* AlbumsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumsView.swift; sourceTree = "<group>"; };
 		19F355E21B6EE75E3C6F48C3 /* MiniPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniPlayer.swift; sourceTree = "<group>"; };
 		1A8A7DEBBE8FB3C602D3788F /* RecentAlbums.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentAlbums.swift; sourceTree = "<group>"; };
+		1D7DDCA10FEBFBA955CE4588 /* AppNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppNetwork.swift; sourceTree = "<group>"; };
+		255F8141F70D95E4C92A6649 /* OfflineCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineCacheTests.swift; sourceTree = "<group>"; };
 		2ABF542073BF673AAE76DAF8 /* Artwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Artwork.swift; sourceTree = "<group>"; };
 		2D15FC14BDB1A82FFB230770 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		30A9AF83A90C7CD89B3546F6 /* YTBMusicTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = YTBMusicTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		35549B86FEE8552446AC3781 /* PhoneLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLink.swift; sourceTree = "<group>"; };
 		37EBCD5EC8BC19D97F66493E /* YTBMusic.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = YTBMusic.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4809AED7CFBF7DCE770153C7 /* DebugScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugScene.swift; sourceTree = "<group>"; };
@@ -100,18 +118,22 @@
 		8082113202981A047B443CA0 /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
 		862E8B3C11A4176717371AD4 /* ImageLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageLoader.swift; sourceTree = "<group>"; };
 		8743CA45B024AB70823D45FD /* YTBMusicWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YTBMusicWatchApp.swift; sourceTree = "<group>"; };
+		8A0D80D6ED453D8DA0852AB6 /* QueueStepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueStepTests.swift; sourceTree = "<group>"; };
 		8B1D65F7C301697783678D8E /* WatchLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchLink.swift; sourceTree = "<group>"; };
 		902DC0D0AC4552F08AF40939 /* Cipher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Cipher.swift; sourceTree = "<group>"; };
 		93F422F5ADE83BD6643C894D /* Router.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Router.swift; sourceTree = "<group>"; };
 		B293F5F309807359A6649CD7 /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
 		B771F0178A682BEBDE61852D /* YTBMusicWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YTBMusicWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BC483611FCF3340DD718CF47 /* LocalAudioServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAudioServer.swift; sourceTree = "<group>"; };
+		BF8D117DFEF008FADD0E3079 /* CachedSongsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CachedSongsView.swift; sourceTree = "<group>"; };
 		C17E1528523E44EC81BEC3FE /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C1AE5DB2A0C6D5F3E5E3117F /* AudioCacheIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCacheIndex.swift; sourceTree = "<group>"; };
 		C241CA9DC6DCD20FBC804210 /* Lyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lyrics.swift; sourceTree = "<group>"; };
 		C43B6933D214E91536C0B350 /* yt.solver.core.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = yt.solver.core.js; sourceTree = "<group>"; };
 		D269641E6DE20178F3EA447D /* yt.solver.lib.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = yt.solver.lib.min.js; sourceTree = "<group>"; };
 		D28157A212416651A6339860 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		D6B66E603D7D5B462A9715C6 /* AudioDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDownload.swift; sourceTree = "<group>"; };
+		E41F5B5E926D4822CF957FA8 /* QueueStep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueStep.swift; sourceTree = "<group>"; };
 		E5FD8B1A12754A5336EF5245 /* ItemViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemViews.swift; sourceTree = "<group>"; };
 		E8D82899313E308BAC08B72C /* WatchMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchMessages.swift; sourceTree = "<group>"; };
 		EDA860A576F13085A682C3B4 /* TrackRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackRow.swift; sourceTree = "<group>"; };
@@ -123,9 +145,12 @@
 		11EA9CC12AD8CAC23519BCA1 /* Player */ = {
 			isa = PBXGroup;
 			children = (
+				C1AE5DB2A0C6D5F3E5E3117F /* AudioCacheIndex.swift */,
+				0E465D3E67B5974842611CC6 /* AudioCacheMeta.swift */,
 				D6B66E603D7D5B462A9715C6 /* AudioDownload.swift */,
 				BC483611FCF3340DD718CF47 /* LocalAudioServer.swift */,
 				6D26B91BAC7A687B6114CCC1 /* Player.swift */,
+				E41F5B5E926D4822CF957FA8 /* QueueStep.swift */,
 			);
 			path = Player;
 			sourceTree = "<group>";
@@ -135,6 +160,7 @@
 			children = (
 				EE1D7C55A43855F540EC4AF5 /* Shared */,
 				4E720591F04CA34922E8A329 /* YTBMusic */,
+				2DABB05550670FDE0AAB29C2 /* YTBMusicTests */,
 				7A120ED14210ABBA89500C31 /* YTBMusicWatch */,
 				389412FEE4D332817810B55C /* Products */,
 			);
@@ -152,16 +178,27 @@
 		2C4D962EBA049399ADBCDB29 /* Library */ = {
 			isa = PBXGroup;
 			children = (
+				BF8D117DFEF008FADD0E3079 /* CachedSongsView.swift */,
 				485C1F0F66FE385B03FD476F /* LibraryView.swift */,
 				B293F5F309807359A6649CD7 /* LoginView.swift */,
 			);
 			path = Library;
 			sourceTree = "<group>";
 		};
+		2DABB05550670FDE0AAB29C2 /* YTBMusicTests */ = {
+			isa = PBXGroup;
+			children = (
+				255F8141F70D95E4C92A6649 /* OfflineCacheTests.swift */,
+				8A0D80D6ED453D8DA0852AB6 /* QueueStepTests.swift */,
+			);
+			path = YTBMusicTests;
+			sourceTree = "<group>";
+		};
 		389412FEE4D332817810B55C /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				37EBCD5EC8BC19D97F66493E /* YTBMusic.app */,
+				30A9AF83A90C7CD89B3546F6 /* YTBMusicTests.xctest */,
 				B771F0178A682BEBDE61852D /* YTBMusicWatch.app */,
 			);
 			name = Products;
@@ -284,6 +321,7 @@
 		A87B1D9BF4DD2E16F5898904 /* Support */ = {
 			isa = PBXGroup;
 			children = (
+				1D7DDCA10FEBFBA955CE4588 /* AppNetwork.swift */,
 				862E8B3C11A4176717371AD4 /* ImageLoader.swift */,
 			);
 			path = Support;
@@ -339,6 +377,24 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		11E9B91A6FAF05737AD8243F /* YTBMusicTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 58955237B88CE6A27456F43D /* Build configuration list for PBXNativeTarget "YTBMusicTests" */;
+			buildPhases = (
+				F5B908C711FB683D570EFD2D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				2392A331305679BE8296C075 /* PBXTargetDependency */,
+			);
+			name = YTBMusicTests;
+			packageProductDependencies = (
+			);
+			productName = YTBMusicTests;
+			productReference = 30A9AF83A90C7CD89B3546F6 /* YTBMusicTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		2643A04A607CE30ACC2E0FF6 /* YTBMusic */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 19F46D7B092DCA70CDC1B710 /* Build configuration list for PBXNativeTarget "YTBMusic" */;
@@ -386,6 +442,10 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
+					11E9B91A6FAF05737AD8243F = {
+						DevelopmentTeam = N4TQ2P9B46;
+						ProvisioningStyle = Automatic;
+					};
 					2643A04A607CE30ACC2E0FF6 = {
 						DevelopmentTeam = N4TQ2P9B46;
 						ProvisioningStyle = Automatic;
@@ -411,6 +471,7 @@
 			projectRoot = "";
 			targets = (
 				2643A04A607CE30ACC2E0FF6 /* YTBMusic */,
+				11E9B91A6FAF05737AD8243F /* YTBMusicTests */,
 				A43F0E5ABF52F4FBC45E6A4F /* YTBMusicWatch */,
 			);
 		};
@@ -454,9 +515,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				6A4475B7AD2FD4118BDB653E /* AppNetwork.swift in Sources */,
 				5D7CABE5C0D72FA3303EF5B2 /* Artwork.swift in Sources */,
+				9F585DCB2AF1F10A8D2C4BBC /* AudioCacheIndex.swift in Sources */,
+				5788C49616EA10F32B3D17FA /* AudioCacheMeta.swift in Sources */,
 				3F84D39657876897ADA3A0B8 /* AudioDownload.swift in Sources */,
 				F1C9CE838BE7F99B3575BB58 /* Auth.swift in Sources */,
+				E99F77F798F675328BB099F1 /* CachedSongsView.swift in Sources */,
 				9C6E50DE542EBBFC5C4420CA /* Cipher.swift in Sources */,
 				7F2030717B1DA552521D3FAE /* DebugScene.swift in Sources */,
 				1C77A5E1907FE3E53EAC51CF /* DetailViews.swift in Sources */,
@@ -476,6 +541,7 @@
 				39A54883585D23BC1C50D825 /* NowPlayingView.swift in Sources */,
 				ABCF89552CE2F5574403A344 /* Parse.swift in Sources */,
 				A7BE31BCABCAFEE34762DE8A /* Player.swift in Sources */,
+				7B7D89E9758A81E1B1F7E4A7 /* QueueStep.swift in Sources */,
 				A5D814F419F02C1866D63E51 /* RecentAlbums.swift in Sources */,
 				B52106771BEA0481C5652213 /* Router.swift in Sources */,
 				49062BE07FDBDC0278369774 /* SearchView.swift in Sources */,
@@ -488,9 +554,23 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F5B908C711FB683D570EFD2D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6E3797EAAF82E9BB3E4786C9 /* OfflineCacheTests.swift in Sources */,
+				C82E7A72015A3053CB8B16FA /* QueueStepTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		2392A331305679BE8296C075 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2643A04A607CE30ACC2E0FF6 /* YTBMusic */;
+			targetProxy = F206DC80500508DA971F9294 /* PBXContainerItemProxy */;
+		};
 		EA83C7FFFA1901E270784AEA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = A43F0E5ABF52F4FBC45E6A4F /* YTBMusicWatch */;
@@ -599,6 +679,23 @@
 			};
 			name = Release;
 		};
+		C37296954CE3C3630290D0AD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = wenren.YTBMusicTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/YTBMusic.app/YTBMusic";
+			};
+			name = Release;
+		};
 		C9A9043A16D76BA37299747D /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -689,6 +786,23 @@
 			};
 			name = Debug;
 		};
+		F798C6EBD01332106742118B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = wenren.YTBMusicTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/YTBMusic.app/YTBMusic";
+			};
+			name = Debug;
+		};
 		FB293DA8891F8FEDB8134752 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -714,6 +828,15 @@
 			buildConfigurations = (
 				CA8FC23EC6DC1748141BDA45 /* Debug */,
 				196147044683CB4504948EE1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		58955237B88CE6A27456F43D /* Build configuration list for PBXNativeTarget "YTBMusicTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F798C6EBD01332106742118B /* Debug */,
+				C37296954CE3C3630290D0AD /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
