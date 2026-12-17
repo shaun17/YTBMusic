@@ -233,6 +233,9 @@ struct AudioStream: Sendable {
     var key = ""
 
     static func cacheKey(_ videoID: String, hq: Bool) -> String { hq ? videoID + "~hq" : videoID }
+
+    /// The video ID a cache key keeps.
+    static func videoID(fromKey key: String) -> String { key.hasSuffix("~hq") ? String(key.dropLast(3)) : key }
 }
 
 /// How the audio is asked for.
@@ -284,6 +287,12 @@ enum MusicError: LocalizedError {
     case notFound
     case http(Int, String?)
     case empty
+    /// Not asked: the app is offline.
+    case offline
+    /// A Wi-Fi's sign-in page came back in place of the answer.
+    case captive
+    /// Offline, and the song isn't all on disk.
+    case notCached
 
     var errorDescription: String? {
         switch self {
@@ -291,6 +300,9 @@ enum MusicError: LocalizedError {
         case .notFound: "没有找到内容"
         case .http(let code, let message): message.map { "请求失败（\(code)）：\($0)" } ?? "请求失败（\(code)）"
         case .empty: "这里什么都没有"
+        case .offline: "现在离线，联网后再试"
+        case .captive: "这个 Wi-Fi 需要先登录认证"
+        case .notCached: "这首还没有缓存，联网后才能播放"
         }
     }
 }

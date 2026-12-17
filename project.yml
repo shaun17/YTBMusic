@@ -21,6 +21,9 @@ targets:
       - path: Shared
     dependencies:
       - target: YTBMusicWatch
+    scheme:
+      testTargets:
+        - YTBMusicTests
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: wenren.YTBMusic
@@ -54,3 +57,15 @@ targets:
         INFOPLIST_KEY_WKCompanionAppBundleIdentifier: wenren.YTBMusic
         INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp: NO
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+  # Unit tests of the logic that runs without a network or a screen.
+  YTBMusicTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: YTBMusicTests
+    dependencies:
+      - target: YTBMusic
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: wenren.YTBMusicTests
+        GENERATE_INFOPLIST_FILE: YES

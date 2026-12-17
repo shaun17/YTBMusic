@@ -115,7 +115,7 @@ private struct Meta: Codable {
 
 **元数据怎么写进去**：`AudioDownload` 增加 `track` 状态，并提供 `describe(_ track: Track)`，在它自己的 `queue` 上执行。如果文件已经打开，就随下一次 `saveMeta()` 一起写入，同时立刻保存一次；如果文件没打开（例如整首已经完整、直接从文件播放），就读出 `.json`、改写、再写回。同一个 key 的所有 `Meta` 写入都在同一个队列上，不会互相覆盖。`open(size:)` 读取旧 `Meta` 时，把 `track` 一起恢复。
 
-**调用时机**：`Player.load()` 解析出流之后，对 `stream.key` 调用一次；`merge()` 把当前曲目补全成更完整的信息时，再调用一次。旧缓存缺少元数据，等再次播放到这首时自然补上；另外，索引加载完成后，会用 `queue.json` 恢复出来的队列，为能对上 ID 的条目补一次，不需要发请求。
+**调用时机**：`Player.load()` 解析出流之后，对 `stream.key` 调用一次；`merge()` 把当前曲目补全成更完整的信息时，再调用一次。旧缓存缺少元数据（实测模拟器上 81 首里有 79 首是这样），分三层补：先用 `queue.json` 恢复出来的队列补能对上 ID 的，不需要发请求；在线时再用 `music/get_queue` 按视频 ID 批量查，每 50 首一个请求，只补一次，启动时和网络恢复时各尝试一次；剩下的等再次播放时补上。补全不改变"最近使用"的顺序。
 
 ### 4.3 内存索引：`Core/Player/AudioCacheIndex.swift`
 
@@ -290,17 +290,18 @@ enum QueueStep {
 | **3 按歌单听** | `Core/Session/OfflineCatalog.swift` | `Models.swift`（Codable）、`Library.swift`、`Session.swift`、`DetailViews.swift`、`LibraryView.swift` | 离线打开喜欢的歌曲、歌单和专辑，并显示可播数量 |
 | **4 收尾** | — | `Player.swift`（`offlineMix`）、`HomeView.swift`、`SearchView.swift`、`TrackRow.swift`（`TrackMenu`）、`NowPlayingView.swift`、`WatchLink.swift`、`CachedSongsView.swift` | 离线续播、首页和搜索可用、手表离线切专辑 |
 
-每个切片的验收：先 `xcodegen generate`，再用 `xcodebuild` 编译 `YTBMusic` scheme（会连同手表 target 一起编译），并跑通单元测试。
+每个切片的验收：先 `xcodegen generate`，再用 `xcodebuild` 编译 `YTBMusic` scheme（会连同手表 target 一起编译），用 `build-for-testing` 编译测试 target，并跑通单元测试。
 
 ## 12. 测试
 
-**单元测试**（新增 `YTBMusicTests`，`type: bundle.unit-test`，依赖 `YTBMusic`）：
+**单元测试**（新增 `YTBMusicTests`，`type: bundle.unit-test`，依赖 `YTBMusic`；在 Xcode 里按 ⌘U 运行。命令行下不跑 `xcodebuild test`，因为它会另外开一批模拟器。纯逻辑的部分——`QueueStep`、`AudioCacheMeta`、`AppNetwork` 里的错误分类、`Models`——只依赖 Foundation，可以把源文件链接进一个临时的 macOS Swift 包，用 `swift test` 运行）：
 
 - `QueueStep`：跳过灰色的歌、绕回开头、全部不可播、上一首、起点不可播；
 - `AudioCache.evictions`：先删没下完的、保护集合、`pinned`、恰好等于上限的边界；
 - `Meta` 解码：旧版 JSON（没有 `track` 和 `pinned`）能正常解码；
 - `Error.isNetworkFailure`：覆盖 `URLError` 的各个错误码、`MusicError.captive`、HTTP 错误；
-- `Artwork.key`：googleusercontent 不同尺寸参数、ytimg 的 hq720 和 mqdefault、其他地址。
+- `Artwork.key`：googleusercontent 不同尺寸参数、ytimg 的 hq720 和 mqdefault、其他地址；
+- `URL.site`：同一站点的不同主机算同一个，认证页算另一个站点。
 
 **真机**：
 
@@ -322,7 +323,7 @@ enum QueueStep {
 
 - 只缓存了一部分的歌，离线时不播放。技术上可以播已经下载的那一段，但听半首的体验比跳过更差。
 - 手动离线模式承诺零流量：打开它时如果当前这首还没下完，会在卡住的地方跳到下一首。
-- 旧缓存没有歌曲信息，要再次播放后才会出现在"已缓存"列表里；它们仍然可以在队列和歌单里被识别为可播放。
+- 旧缓存没有歌曲信息，需要在线启动一次，由 `get_queue` 补全后才会出现在"已缓存"列表里；YouTube 已经下架、查不到的，要等再次播放。它们仍然可以在队列和歌单里被识别为可播放。
 - 离线期间的播放记录不会补报，点赞会失败并回滚（切片 4 会先在界面上禁用点赞）。
 - 切歌后仍会把整首下完：这个现有行为增加了离线能听到的歌，予以保留；蜂窝网络下是否要限制，留到以后再定。
 - 后续：主动下载和"保留离线"（`Meta.pinned` 已预留，标记的文件不参与淘汰）。页面上显示"可播 12 / 50 首"之后，"把剩下的下完"是自然的下一步。

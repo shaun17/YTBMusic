@@ -5,7 +5,8 @@ import UIKit
 /// Takes the app to a scene named at launch, to look at it without
 /// tapping there: `-scene play:<videoId>`, `lyrics:<videoId>`,
 /// `queue:<videoId>`, `search:<query>`, `artist:<id>`, `album:<id>`,
-/// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `login:google`.
+/// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`,
+/// `login:google`, `offline:<videoId>`.
 /// Playback is muted.
 @MainActor
 enum DebugScene {
@@ -42,7 +43,45 @@ enum DebugScene {
             // Plays without opening the full player: the small one, loading.
             player.startRadio(from: Track(id: value, title: "…"))
         case "tab":
-            router.tab = value == "library" ? .library : value == "search" ? .search : .home
+            router.tab = value == "library" || value == "cached" ? .library : value == "search" ? .search : .home
+            if value == "cached" {
+                router.libraryPath.append(LibraryRoute.cached)
+                // What the cache lists, once the untitled have been described.
+                Task {
+                    try? await Task.sleep(for: .seconds(10))
+                    let index = AudioCacheIndex.shared
+                    print("[cached] listed \(index.tracks.count), untitled \(index.untitledCount), first \(index.tracks.prefix(3).map(\.title))")
+                }
+            }
+        case "offline":
+            // `offline:<videoId>`: the song played till it is all on disk,
+            // then, offline by the switch, queued between two never played:
+            // what plays, what is passed over, and where the queue ends.
+            Task {
+                let network = AppNetwork.shared, index = AudioCacheIndex.shared
+                network.manualOffline = false
+                while !index.isLoaded { try? await Task.sleep(for: .milliseconds(200)) }
+                if !index.isCached(value) {
+                    player.startRadio(from: Track(id: value, title: "…"))
+                    for _ in 0..<90 where !index.isCached(value) { try? await Task.sleep(for: .seconds(1)) }
+                }
+                let cached = index.entries[value]
+                print("[offline] cached \(value): \(cached != nil), title \(cached?.track?.title ?? "-"), listed \(index.tracks.count), untitled \(index.untitledCount), \(index.totalBytes) bytes")
+                network.manualOffline = true
+                let never = [Track(id: "neverPlay01", title: "未缓存一"), Track(id: "neverPlay02", title: "未缓存二")]
+                let queue = [never[0], cached?.track ?? Track(id: value, title: "…"), never[1]]
+                print("[offline] can play: \(queue.map { "\($0.title)=\(player.canPlay($0))" }.joined(separator: ", "))")
+                player.play(queue)
+                try? await Task.sleep(for: .seconds(4))
+                print("[offline] playing \(player.current?.title ?? "-") at \(player.index), playing \(player.isPlaying), position \(Int(player.position))s, hasNext \(player.hasNext)")
+                player.next()
+                try? await Task.sleep(for: .seconds(1))
+                print("[offline] after next: \(player.current?.title ?? "-") at \(player.index), playing \(player.isPlaying), note \(player.errorMessage ?? "-")")
+                player.play([never[1]])
+                print("[offline] only uncached: queue \(player.queue.count), note \(player.errorMessage ?? "-")")
+                network.manualOffline = false
+                print("[offline] done, online again: \(!network.isOffline)")
+            }
         case "channel":
             // `channel:<name>`: a mood or a genre, played as a channel.
             Task {

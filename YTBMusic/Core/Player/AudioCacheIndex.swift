@@ -1,0 +1,145 @@
+import Foundation
+import Observation
+
+/// The songs all on disk, by video ID, as the app lists and plays them
+/// offline: read from their files at launch, then kept up as songs come,
+/// get described and go. The files say what is cached; this only shows it.
+@MainActor
+@Observable
+final class AudioCacheIndex {
+    static let shared = AudioCacheIndex()
+
+    struct Entry: Sendable, Equatable {
+        /// None for what was cached before songs were kept with their audio.
+        var track: Track?
+        /// Bytes at 128 kbps, if all of it is there.
+        var standard: Int64?
+        /// Bytes at 256 kbps, if all of it is there.
+        var hq: Int64?
+        var lastUsed: Date = .distantPast
+        var pinned = false
+
+        var bytes: Int64 { (standard ?? 0) + (hq ?? 0) }
+    }
+
+    private(set) var entries: [String: Entry] = [:]
+    /// Read from disk: till then nothing is taken for uncached.
+    private(set) var isLoaded = false
+    @ObservationIgnored private var describing = false
+
+    private init() {}
+
+    func isCached(_ videoID: String) -> Bool { entries[videoID] != nil }
+
+    /// The songs that can be listed, the latest played first.
+    var tracks: [Track] {
+        entries.values.filter { $0.track != nil }.sorted { $0.lastUsed > $1.lastUsed }.compactMap(\.track)
+    }
+
+    /// Songs cached without what they are, listed once played again.
+    var untitledCount: Int { entries.values.count(where: { $0.track == nil }) }
+
+    var totalBytes: Int64 { entries.values.reduce(0) { $0 + $1.bytes } }
+
+    // MARK: Updates
+
+    /// Reads what is on disk, away from the main thread.
+    func load() async {
+        let found = await Task.detached(priority: .utility) { AudioCache.scan() }.value
+        var scanned: [String: Entry] = [:]
+        for e in found { Self.add(e.key, track: e.track, bytes: e.bytes, used: e.used, pinned: e.pinned, to: &scanned) }
+        // What came while the disk was read knows better.
+        for (id, live) in entries {
+            var e = scanned[id] ?? live
+            e.track = live.track ?? e.track
+            e.standard = live.standard ?? e.standard
+            e.hq = live.hq ?? e.hq
+            e.lastUsed = max(e.lastUsed, live.lastUsed)
+            scanned[id] = e
+        }
+        entries = scanned
+        isLoaded = true
+        describeFromQueue()
+        await describeUntitled()
+    }
+
+    func didComplete(_ key: String, track: Track?, bytes: Int64) {
+        Self.add(key, track: track, bytes: bytes, used: .now, pinned: false, to: &entries)
+    }
+
+    func didDescribe(_ key: String, track: Track, played: Bool) {
+        let id = AudioStream.videoID(fromKey: key)
+        guard entries[id] != nil else { return }
+        entries[id]?.track = track
+        if played { entries[id]?.lastUsed = .now }
+    }
+
+    /// Files trimmed, by key.
+    func didRemove(_ keys: [String]) {
+        for key in keys {
+            let id = AudioStream.videoID(fromKey: key)
+            guard var e = entries[id] else { continue }
+            if key.hasSuffix("~hq") { e.hq = nil } else { e.standard = nil }
+            entries[id] = e.standard == nil && e.hq == nil ? nil : e
+        }
+    }
+
+    /// Takes a song out of the cache, at both qualities.
+    func remove(_ videoID: String) {
+        AudioCache.remove(videoID)
+        entries[videoID] = nil
+    }
+
+    private static func add(_ key: String, track: Track?, bytes: Int64, used: Date, pinned: Bool, to entries: inout [String: Entry]) {
+        let id = AudioStream.videoID(fromKey: key)
+        var e = entries[id] ?? Entry()
+        if key.hasSuffix("~hq") { e.hq = bytes } else { e.standard = bytes }
+        e.track = track ?? e.track
+        e.lastUsed = max(e.lastUsed, used)
+        e.pinned = e.pinned || pinned
+        entries[id] = e
+    }
+
+    /// Songs cached before they were kept with what they are, described
+    /// from the queue the player kept, where it knows them: no request.
+    private func describeFromQueue() {
+        var known: [String: Track] = [:]
+        for t in Player.shared.queue where known[t.id] == nil { known[t.id] = t }
+        for (id, e) in entries where e.track == nil {
+            guard let t = known[id] else { continue }
+            describe(id, as: t)
+        }
+    }
+
+    /// The rest of them, described by YouTube, fifty to a request: once,
+    /// online, at launch or when the network comes back.
+    func describeUntitled() async {
+        guard isLoaded, !describing, !AppNetwork.shared.isOffline else { return }
+        let ids = entries.filter { $0.value.track == nil }.map(\.key)
+        guard !ids.isEmpty else { return }
+        describing = true
+        defer { describing = false }
+        for start in stride(from: 0, to: ids.count, by: 50) {
+            let batch = Array(ids[start ..< min(start + 50, ids.count)])
+            guard let tracks = try? await YTMusic.tracks(ids: batch) else { return }
+            for id in batch where entries[id]?.track == nil {
+                // A music video's song may answer for it: listed by the
+                // ID its audio is kept by.
+                guard var t = tracks.first(where: { $0.id == id }) ?? tracks.first(where: { $0.videoID == id }),
+                      !t.title.isEmpty
+                else { continue }
+                if t.id != id { (t.id, t.videoID) = (id, nil) }
+                // On disk, whatever YouTube says of playing it now.
+                t.unplayable = false
+                describe(id, as: t)
+            }
+        }
+    }
+
+    private func describe(_ id: String, as track: Track) {
+        guard let e = entries[id] else { return }
+        if e.standard != nil { AudioCache.describe(track, key: AudioStream.cacheKey(id, hq: false), played: false) }
+        if e.hq != nil { AudioCache.describe(track, key: AudioStream.cacheKey(id, hq: true), played: false) }
+        entries[id]?.track = track
+    }
+}
