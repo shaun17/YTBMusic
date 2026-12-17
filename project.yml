@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: wenren
   deploymentTarget:
     iOS: "26.1"
+    watchOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -17,6 +18,9 @@ targets:
     platform: iOS
     sources:
       - path: YTBMusic
+      - path: Shared
+    dependencies:
+      - target: YTBMusicWatch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: wenren.YTBMusic
@@ -33,3 +37,20 @@ targets:
       path: YTBMusic/Info.plist
       properties:
         UIBackgroundModes: [audio]
+  # A remote for the phone's player: what plays, and albums to play.
+  YTBMusicWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: YTBMusicWatch
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: wenren.YTBMusic.watchkitapp
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "YTB Music"
+        INFOPLIST_KEY_WKCompanionAppBundleIdentifier: wenren.YTBMusic
+        INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp: NO
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO

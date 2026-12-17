@@ -120,6 +120,30 @@ enum DebugScene {
             Task.detached { await premiumReport(ids) }
         case "playlist":
             router.open(.playlist(value))
+        case "watch":
+            // `watch:<recent|artist|saved>`, or `watch:play=<album ID>`:
+            // the phone's answer to the watch, as the watch would get it.
+            Task {
+                let request: WatchRequest = value.hasPrefix("play=")
+                    ? .play(albumID: String(value.dropFirst(5)))
+                    : .shelf(WatchShelf.Kind(rawValue: value) ?? .recent)
+                // A song first, for the playing artist's albums.
+                if case .shelf(.artist) = request, player.current == nil {
+                    player.startRadio(from: Track(id: "7iPbiDqlYMc", title: "…"))
+                    try? await Task.sleep(for: .seconds(4))
+                }
+                let data = await WatchService.answer(try! JSONEncoder().encode(request))
+                let reply = try? JSONDecoder().decode(WatchReply.self, from: data)
+                print("[watch] \(value): \(data.count) bytes, error=\(reply?.error ?? "-")")
+                if let shelf = reply?.shelf {
+                    print("[watch] \(shelf.title): \(shelf.albums.count) albums, note=\(shelf.note ?? "-")")
+                    for a in shelf.albums.prefix(6) { print("[watch]   \(a.title) | \(a.subtitle) | \(a.artwork?.absoluteString.prefix(60) ?? "-")") }
+                }
+                if case .play = request {
+                    try? await Task.sleep(for: .seconds(3))
+                    print("[watch] playing \(player.current?.title ?? "-"), queue \(player.queue.count), recent first \(RecentAlbums.shared.entries.first?.title ?? "-")")
+                }
+            }
         default:
             break
         }

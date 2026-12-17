@@ -55,6 +55,17 @@ extension YTMusic {
         }
     }
 
+    /// The albums saved to the listener's library, lately saved first.
+    static func libraryAlbums() async throws -> [AlbumItem] {
+        var seen = Set<String>()
+        return try await libraryItems("FEmusic_liked_albums").compactMap { node -> AlbumItem? in
+            guard let (kind, v) = node.only else { return nil }
+            let a = kind == "musicTwoRowItemRenderer" ? Parse.twoRowAlbum(v) : Parse.responsiveAlbum(v)
+            guard let a, seen.insert(a.id).inserted else { return nil }
+            return a
+        }
+    }
+
     /// The video IDs of the songs the listener likes, up to a thousand or so.
     static func likedIDs() async throws -> Set<String> {
         var page = try await playlist(likedPlaylistID)
