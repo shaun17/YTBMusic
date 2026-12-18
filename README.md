@@ -36,7 +36,8 @@
 ## 工作方式
 
 - 浏览和搜索走 InnerTube（music.youtube.com 的 `WEB_REMIX` 客户端）
-- Premium 的 256 kbps 音轨地址经 YouTube 播放器脚本加扰，由 [yt-dlp/ejs](https://github.com/yt-dlp/ejs) 在系统的 JavaScriptCore 里解出，解不出时退回 128 kbps
+- 登录后，128 和 256 kbps 都优先通过账号获取播放地址，由 [yt-dlp/ejs](https://github.com/yt-dlp/ejs) 在系统的 JavaScriptCore 里解出加扰地址。没有 256 kbps 音轨时，优先使用同一响应中的 128 kbps
+- 未登录或账号取流失败时，使用匿名通道播放 128 kbps。播放接口拒绝访客标识时，自动刷新并重试一次
 - 音频由 AVPlayer 播放：还没下完的歌经 App 内的本地 HLS 服务边下边播，下完的直接从磁盘播
 - 登录在 App 内的 WebView 里打开 Google 登录页，拿到 cookie 后存进钥匙串
 

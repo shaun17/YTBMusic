@@ -8,6 +8,20 @@ import Synchronization
 enum DebugFaults {
     private static let left = Mutex<(requests: Int, probes: Int)>((0, 0))
 
+    /// Exercise anonymous fallback and its visitor refresh without signing out.
+    private static let refuseVisitor = Mutex(ProcessInfo.processInfo.arguments.contains("-refuseVisitorOnce"))
+
+    static func playerFailure(signed: Bool) -> (Int, String)? {
+        if signed {
+            return ProcessInfo.processInfo.arguments.contains("-rejectAccountPlayer") ? (500, "INTERNAL") : nil
+        }
+        return refuseVisitor.withLock { refuse in
+            guard refuse else { return nil }
+            refuse = false
+            return (400, "FAILED_PRECONDITION")
+        }
+    }
+
     static func arm(requests: Int, probes: Int) {
         left.withLock { $0 = (requests, probes) }
     }

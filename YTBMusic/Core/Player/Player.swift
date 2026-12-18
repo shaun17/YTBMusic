@@ -156,7 +156,7 @@ final class Player {
         premiumIssues = [:]
         lastPremiumIssue = nil
         streams = [:]
-        if Auth.shared.isSignedIn, quality == .high {
+        if Auth.shared.isSignedIn {
             Task.detached(priority: .utility) { await PlayerSolver.shared.prepare() }
         }
     }
@@ -484,7 +484,7 @@ final class Player {
 
     // MARK: Loading
 
-    private func load(autoplay: Bool, startAt: TimeInterval = 0) {
+    private func load(autoplay: Bool, startAt: TimeInterval = 0, anonymous: Bool = false) {
         #if DEBUG
         loadStarted = .now
         #endif
@@ -516,13 +516,13 @@ final class Player {
             do {
                 var stream: AudioStream
                 do {
-                    stream = try await self.stream(for: track.id)
+                    stream = try await self.stream(for: track.id, anonymous: anonymous)
                 } catch let error where error.isNetworkFailure && !network.isOffline {
                     // A request lost on a network that works (a connection
                     // gone stale in the background, a second without
                     // signal): asked once more rather than passed over.
                     guard await network.verify(), !Task.isCancelled, current?.id == track.id else { throw error }
-                    stream = try await self.stream(for: track.id)
+                    stream = try await self.stream(for: track.id, anonymous: anonymous)
                 }
                 // Not yet on disk: played as HLS from the local server, out
                 // of its download, which starts now.
@@ -623,68 +623,91 @@ final class Player {
             failed(track, MusicError.notCached)
             return
         }
+        // A signed URL may resolve but fail when the CDN serves it.
+        // Spend the single retry on a different source in that case.
+        let usedAccount = currentKey.flatMap { streams[$0] }?.fromAccount == true
         streams[AudioStream.cacheKey(track.id, hq: false)] = nil
         streams[AudioStream.cacheKey(track.id, hq: true)] = nil
         if !retriedExpired {
             let at = position
             let wasPlaying = isPlaying
-            load(autoplay: wasPlaying, startAt: at)
+            load(autoplay: wasPlaying, startAt: at, anonymous: usedAccount)
             retriedExpired = true
             return
         }
         failed(track, error ?? MusicError.unavailable(nil))
     }
 
-    /// Where a song streams from: from disk if all of it is there (at
-    /// 256 kbps even when 128 is asked for: it costs nothing), else
-    /// Premium's 256 kbps when wanted and the account has it, else anyone's
-    /// 128 kbps. Offline, from disk or not at all.
-    private func stream(for id: String) async throws -> AudioStream {
+    /// Quality determines which track to ask for, not whether to use
+    /// the account. A complete local copy never needs a player request.
+    private func stream(for id: String, anonymous: Bool = false) async throws -> AudioStream {
         if network.isOffline {
             if let local = AudioCache.bestComplete(id) { return local }
             throw MusicError.notCached
         }
-        let wantHQ = quality == .high && Auth.shared.isSignedIn && hasPremium != false
-        if quality == .high, Auth.shared.isSignedIn, hasPremium == false {
+        let useAccount = !anonymous && Auth.shared.isSignedIn
+        let wantHQ = useAccount && quality == .high && hasPremium != false
+        if useAccount, quality == .high, hasPremium == false {
             premiumIssues[id] = noMembership
                 ? Self.noMembershipNote
                 : "前几首都没有 256k 音轨，这次打开 app 期间不再尝试"
         }
+        let standardKey = AudioStream.cacheKey(id, hq: false)
+        if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: true)) { return local }
         if wantHQ {
-            if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: true)) { return local }
             if let s = fresh(AudioStream.cacheKey(id, hq: true)) { return s }
-            do {
-                let s = try await YTMusic.premiumStream(id)
-                premiumSeen = true
-                premiumMisses = 0
-                premiumIssues[id] = nil
-                return keep(s)
-            } catch let error where error.isNetworkFailure {
-                // Not Premium's doing: the 128 kbps on disk, if there is one,
-                // and nothing said against the account.
-                if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: false)) { return local }
-                throw error
-            } catch YTMusic.PremiumError.noMembership {
-                // Asked no more until the account changes, or the app restarts.
-                noMembership = true
-                premiumFellBack(id, Self.noMembershipNote)
-            } catch YTMusic.PremiumError.noStream {
-                // Some uploads have no 256 kbps stream even for Premium:
-                // it takes a few in a row to say the account has none.
-                premiumMisses += 1
-                premiumFellBack(id, "YouTube 没给这首 256k 音轨")
-            } catch YTMusic.PremiumError.signedOut {
-                premiumFellBack(id, "YouTube 没把播放请求当成已登录，请重新登录试试")
-            } catch {
-                // The player's script changed, or the network: 128 kbps for this one.
-                premiumFellBack(id, "取 256k 时出错：\(error.localizedDescription)")
-            }
-        } else if let local = AudioCache.bestComplete(id) {
-            return local
+        } else {
+            if let local = AudioCache.complete(standardKey) { return local }
+            if let s = fresh(standardKey), !anonymous || !s.fromAccount { return s }
         }
-        if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: false)) { return local }
-        if let s = fresh(AudioStream.cacheKey(id, hq: false)) { return s }
-        return keep(try await YTMusic.stream(id))
+
+        if useAccount {
+            do {
+                var (stream, issue) = try await YTMusic.accountStream(id, high: wantHQ)
+                try Task.checkCancellation()
+                if stream.hq {
+                    premiumSeen = true
+                    premiumMisses = 0
+                    premiumIssues[id] = nil
+                } else if let issue {
+                    recordPremiumFailure(issue, for: id)
+                    if let local = AudioCache.complete(standardKey) { return local }
+                }
+                stream.fromAccount = true
+                return keep(stream)
+            } catch {
+                guard !error.isCancellation, !Task.isCancelled else { throw error }
+                if wantHQ, !error.isNetworkFailure { recordPremiumFailure(error, for: id) }
+                if let local = AudioCache.complete(standardKey) { return local }
+                if network.isOffline { throw error }
+                if case .captive? = error as? MusicError { throw error }
+                if let s = fresh(standardKey) { return s }
+                #if DEBUG
+                print("[stream] account failed, trying anonymous: \(type(of: error))")
+                #endif
+            }
+        }
+        try Task.checkCancellation()
+        let stream = try await YTMusic.anonymousStream(id)
+        #if DEBUG
+        print("[stream] anonymous itag=140")
+        #endif
+        return keep(stream)
+    }
+
+    private func recordPremiumFailure(_ error: Error, for id: String) {
+        switch error {
+        case YTMusic.PremiumError.noMembership:
+            noMembership = true
+            premiumFellBack(id, Self.noMembershipNote)
+        case YTMusic.PremiumError.noStream:
+            premiumMisses += 1
+            premiumFellBack(id, "YouTube 没给这首 256k 音轨")
+        case YTMusic.PremiumError.signedOut:
+            premiumFellBack(id, "YouTube 没把播放请求当成已登录，请重新登录试试")
+        default:
+            premiumFellBack(id, "取 256k 时出错：\(error.localizedDescription)")
+        }
     }
 
     static let noMembershipNote = "这个账号没有 YouTube Music 的 Premium 权益（Premium Lite 不含），只有 128k"
@@ -1087,6 +1110,10 @@ final class Player {
 
     /// Keeps the queue and where it was, to go on from after a relaunch.
     func persist() {
+        #if DEBUG
+        // A playback probe may replace the queue many times in a single run.
+        if UserDefaults.standard.string(forKey: "scene")?.hasPrefix("playtest:") == true { return }
+        #endif
         let snap = Snapshot(queue: queue, index: index, position: position, repeatMode: repeatMode,
                             source: source, sourceIDs: source == nil ? nil : Array(sourceIDs))
         let url = Self.snapshotURL

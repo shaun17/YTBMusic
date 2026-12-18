@@ -98,9 +98,17 @@ enum DebugScene {
                 let network = AppNetwork.shared
                 let index = AudioCacheIndex.shared
                 while !index.isLoaded { try? await Task.sleep(for: .milliseconds(200)) }
-                guard let chart = try? await YTMusic.charts(in: value).first,
-                      let page = try? await YTMusic.playlist(chart.id) else { print("[playtest] no chart"); return }
-                let tracks = page.tracks.filter { !$0.unplayable && !index.isCached($0.id) }.prefix(12)
+                let candidates: [Track]
+                if value == "queue" {
+                    candidates = Array(player.queue.dropFirst(player.index)) + player.queue.prefix(player.index)
+                } else {
+                    guard let chart = try? await YTMusic.charts(in: value).first,
+                          let page = try? await YTMusic.playlist(chart.id) else { print("[playtest] no chart"); return }
+                    candidates = page.tracks
+                }
+                let count = UserDefaults.standard.integer(forKey: "playCount")
+                let tracks = candidates.filter { !$0.unplayable && !index.isCached($0.id) }.prefix(count > 0 ? count : 12)
+                print("[playtest] signed=\(Auth.shared.isSignedIn) quality=\(player.quality.rawValue) uncached=\(tracks.count)")
                 var heard = 0
                 for t in tracks {
                     player.errorMessage = nil
@@ -115,6 +123,7 @@ enum DebugScene {
                     let ms = Int(Date.now.timeIntervalSince(start) * 1000)
                     print("[playtest] \(t.id) \(result) \(ms)ms canPlay=\(player.canPlay(t)) offline=\(network.isOffline) system=\(network.systemOnline) unreachable=\(network.unreachable) manual=\(network.manualOffline) \(t.title)")
                 }
+                player.pause()
                 print("[playtest] done \(heard)/\(tracks.count) heard")
             }
         case "skiptest":

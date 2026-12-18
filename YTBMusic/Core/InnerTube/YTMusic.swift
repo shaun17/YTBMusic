@@ -423,7 +423,7 @@ enum YTMusic {
 
     /// Where to stream a track's audio: AAC at 128 kbps (itag 140), which
     /// the visionOS client gives anyone as a plain URL.
-    static func stream(_ videoID: String) async throws -> AudioStream {
+    static func anonymousStream(_ videoID: String) async throws -> AudioStream {
         var resp = try await InnerTube.player(videoID)
         var status = resp["playabilityStatus", "status"].str
         if status == "LOGIN_REQUIRED" {
@@ -443,55 +443,67 @@ enum YTMusic {
               let url = URL(string: f["url"].str)
         else { throw MusicError.unavailable("没有 AAC 音频流") }
 
-        var expires = Date().addingTimeInterval(5 * 3600)
-        if let e = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "expire" })?.value,
-           let t = TimeInterval(e) {
-            expires = Date(timeIntervalSince1970: t)
-        }
-        let duration = f["approxDurationMs"].number.map { $0 / 1000 } ?? resp["videoDetails", "lengthSeconds"].number
-        let size = f["contentLength"].string.flatMap { Int64($0) }
-        return AudioStream(url: url, expires: expires, gain: gain(format: f, resp: resp), duration: duration, size: size,
-                           key: AudioStream.cacheKey(videoID, hq: false))
+        return audioStream(videoID, url: url, format: f, response: resp, high: false)
     }
 
-    /// A track's AAC at 256 kbps (itag 141), which YouTube Music's web
-    /// client gives a Premium account, its URL unscrambled; a PremiumError
-    /// says why there is none.
-    static func premiumStream(_ videoID: String) async throws -> AudioStream {
+    static func accountStream(_ videoID: String, high: Bool) async throws -> (stream: AudioStream, issue: PremiumError?) {
         guard Auth.shared.isSignedIn else { throw PremiumError.signedOut }
         let sts = try await PlayerSolver.shared.signatureTimestamp()
+        try Task.checkCancellation()
         let resp = try await InnerTube.call("player", [
             "videoId": videoID, "contentCheckOk": true, "racyCheckOk": true,
             "playbackContext": ["contentPlaybackContext": ["signatureTimestamp": sts]],
         ])
+        return try await accountStream(videoID, from: resp, high: high)
+    }
+
+    /// One signed player response can offer both qualities. A missing 141
+    /// doesn't prevent this account from playing its 140.
+    static func accountStream(_ videoID: String, from resp: JNode, high: Bool) async throws
+        -> (stream: AudioStream, issue: PremiumError?) {
+        var flags: [String: String] = [:]
+        for service in resp["responseContext", "serviceTrackingParams"].array {
+            for p in service["params"].array { flags[p["key"].str] = p["value"].str }
+        }
         let status = resp["playabilityStatus", "status"].str
+        if status == "LOGIN_REQUIRED" || flags["logged_in"] == "0" ||
+            resp["responseContext", "mainAppWebResponseContext", "loggedOut"].bool {
+            throw PremiumError.signedOut
+        }
         guard status == "OK" else { throw MusicError.unavailable(resp["playabilityStatus", "reason"].string ?? status) }
-        guard let f = resp["streamingData", "adaptiveFormats"].array.first(where: { $0["itag"].number == 141 }) else {
-            // Who YouTube took the request to be says why: not signed in,
-            // or signed in and shown ads, which Premium isn't.
-            var flags: [String: String] = [:]
-            for service in resp["responseContext", "serviceTrackingParams"].array {
-                for p in service["params"].array { flags[p["key"].str] = p["value"].str }
-            }
-            if flags["logged_in"] == "0" { throw PremiumError.signedOut }
-            if flags["yt_ad"] == "1" { throw PremiumError.noMembership }
-            throw PremiumError.noStream
+
+        let formats = resp["streamingData", "adaptiveFormats"].array.filter {
+            !$0["url"].str.isEmpty || !$0["signatureCipher"].str.isEmpty
+        }
+        let premium = high ? formats.first { $0["itag"].number == 141 } : nil
+        let issue: PremiumError? = high && premium == nil ? (flags["yt_ad"] == "1" ? .noMembership : .noStream) : nil
+        guard let f = premium ?? formats.first(where: { $0["itag"].number == 140 }) else {
+            if let issue { throw issue }
+            throw MusicError.unavailable("没有 AAC 音频流")
         }
         let url = try await PlayerSolver.shared.streamURL(f)
+        guard url.scheme == "https", url.host != nil else { throw MusicError.unavailable("音频地址无效") }
+        #if DEBUG
+        print("[stream] web logged_in=\(flags["logged_in"] ?? "?") itag=\(Int(f["itag"].number ?? 0)) cipher=\(f["signatureCipher"].exists)")
+        #endif
+        return (audioStream(videoID, url: url, format: f, response: resp, high: premium != nil), issue)
+    }
+
+    private static func audioStream(_ videoID: String, url: URL, format: JNode, response: JNode, high: Bool) -> AudioStream {
         var expires = Date().addingTimeInterval(5 * 3600)
         if let e = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "expire" })?.value,
            let t = TimeInterval(e) {
             expires = Date(timeIntervalSince1970: t)
         }
+        let duration = format["approxDurationMs"].number.map { $0 / 1000 } ?? response["videoDetails", "lengthSeconds"].number
         return AudioStream(
-            url: url, expires: expires, gain: gain(format: f, resp: resp),
-            duration: f["approxDurationMs"].number.map { $0 / 1000 } ?? resp["videoDetails", "lengthSeconds"].number,
-            size: f["contentLength"].string.flatMap { Int64($0) },
-            hq: true, key: AudioStream.cacheKey(videoID, hq: true)
+            url: url, expires: expires, gain: gain(format: format, resp: response), duration: duration,
+            size: format["contentLength"].string.flatMap { Int64($0) },
+            hq: high, key: AudioStream.cacheKey(videoID, hq: high)
         )
     }
 
-    enum PremiumError: Error {
+    enum PremiumError: Error, Equatable {
         /// YouTube takes the account to be without Premium: it gets ads.
         case noMembership
         /// The account has Premium, or may; this song has no 256 kbps stream.

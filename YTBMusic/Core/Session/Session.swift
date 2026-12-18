@@ -44,9 +44,7 @@ final class Session {
                 return
             }
             setAccount(fresh)
-            if Player.shared.quality == .high {
-                Task.detached(priority: .utility) { await PlayerSolver.shared.prepare() }
-            }
+            Task.detached(priority: .utility) { await PlayerSolver.shared.prepare() }
         } catch {
             // Offline, most likely: the account kept stands for now.
             if account == nil { return }
