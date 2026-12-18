@@ -32,6 +32,7 @@ final class AudioDownload: @unchecked Sendable {
     /// among the cached when offline.
     private var track: Track?
     private var pinned: Bool?
+    private var sources: [PlaySource] = []
     private var inFlight: Set<Int> = []
     private var retries: [Int: Int] = [:]
     /// Seconds waited after the network failed, before asking again: up to 8.
@@ -144,23 +145,27 @@ final class AudioDownload: @unchecked Sendable {
     }
 
     /// Keeps the song's title, artists and cover with its audio, on disk
-    /// already or once it is; `played`, as it plays.
-    func describe(_ track: Track, played: Bool = true) {
+    /// already or once it is, and where it was played from, if from
+    /// anywhere, with what it was played from before; `played`, as it plays.
+    func describe(_ track: Track, played: Bool = true, from source: PlaySource? = nil) {
         queue.async { [self] in
             self.track = track
             if file != nil {
+                sources = PlaySource.adding(source, to: sources)
                 saveMeta()
-                if isComplete { Self.indexDescribed(id, track, played) }
+                if isComplete { Self.indexDescribed(id, track, played, sources) }
             } else if var meta = AudioCache.readMeta(id) {
                 meta.track = track
+                meta.sources = PlaySource.adding(source, to: meta.sources ?? [])
+                sources = meta.sources ?? []
                 AudioCache.writeMeta(meta, id)
-                if meta.isComplete { Self.indexDescribed(id, track, played) }
+                if meta.isComplete { Self.indexDescribed(id, track, played, sources) }
             }
         }
     }
 
-    private static func indexDescribed(_ key: String, _ track: Track, _ played: Bool) {
-        Task { @MainActor in AudioCacheIndex.shared.didDescribe(key, track: track, played: played) }
+    private static func indexDescribed(_ key: String, _ track: Track, _ played: Bool, _ sources: [PlaySource]) {
+        Task { @MainActor in AudioCacheIndex.shared.didDescribe(key, track: track, played: played, sources: sources) }
     }
 
     func observe(_ f: @escaping () -> Void) -> UUID {
@@ -344,6 +349,7 @@ final class AudioDownload: @unchecked Sendable {
             kept = meta.chunks
             track = track ?? meta.track
             pinned = meta.pinned
+            sources = meta.sources ?? []
         } else {
             FileManager.default.createFile(atPath: fileURL.path, contents: nil)
         }
@@ -369,7 +375,8 @@ final class AudioDownload: @unchecked Sendable {
     }
 
     private func saveMeta() {
-        let meta = AudioCache.Meta(size: size, gain: gain, duration: duration, chunks: have, track: track, pinned: pinned)
+        let meta = AudioCache.Meta(size: size, gain: gain, duration: duration, chunks: have, track: track, pinned: pinned,
+                                   sources: sources.isEmpty ? nil : sources)
         AudioCache.writeMeta(meta, id)
     }
 
@@ -377,8 +384,8 @@ final class AudioDownload: @unchecked Sendable {
         try? file?.synchronize()
         if !announced {
             announced = true
-            let (key, track, bytes) = (id, track, size)
-            Task { @MainActor in AudioCacheIndex.shared.didComplete(key, track: track, bytes: bytes) }
+            let (key, track, bytes, sources) = (id, track, size, sources)
+            Task { @MainActor in AudioCacheIndex.shared.didComplete(key, track: track, bytes: bytes, sources: sources) }
         }
         DispatchQueue.global(qos: .utility).async { AudioCache.trim() }
     }
@@ -433,6 +440,7 @@ enum AudioCache {
         var bytes: Int64
         var used: Date
         var pinned: Bool
+        var sources: [PlaySource]
     }
 
     /// In Application Support, out of backups: moved there from Caches,
@@ -467,8 +475,8 @@ enum AudioCache {
 
     /// Keeps track with the song kept at key; `played`, as it plays, which
     /// makes it the latest played.
-    static func describe(_ track: Track, key: String, played: Bool = true) {
-        AudioDownload.shared(key).describe(track, played: played)
+    static func describe(_ track: Track, key: String, played: Bool = true, from source: PlaySource? = nil) {
+        AudioDownload.shared(key).describe(track, played: played, from: source)
     }
 
     /// Takes a song out, at both qualities.
@@ -485,7 +493,8 @@ enum AudioCache {
                   let v = try? fileURL(key).resourceValues(forKeys: [.contentModificationDateKey])
             else { return nil }
             return Entry(key: key, track: meta.track, bytes: meta.size,
-                         used: v.contentModificationDate ?? .distantPast, pinned: meta.pinned ?? false)
+                         used: v.contentModificationDate ?? .distantPast, pinned: meta.pinned ?? false,
+                         sources: meta.sources ?? [])
         }
     }
 

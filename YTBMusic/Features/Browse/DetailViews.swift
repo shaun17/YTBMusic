@@ -80,8 +80,8 @@ struct PlaylistView: View {
                     subtitle: page.playlist.subtitle,
                     description: page.description,
                     canPlay: !page.tracks.isEmpty,
-                    play: { player.play(page.tracks) },
-                    shuffle: { player.shuffle(page.tracks) }
+                    play: { player.play(page.tracks, from: source(page)) },
+                    shuffle: { player.shuffle(page.tracks, from: source(page)) }
                 ) {
                     if let author = page.playlist.author {
                         Text(author).font(.headline).foregroundStyle(Color.accentColor)
@@ -91,7 +91,7 @@ struct PlaylistView: View {
                 .listRowInsets(EdgeInsets())
 
                 ForEach(Array(page.tracks.enumerated()), id: \.offset) { i, t in
-                    TrackRow(track: t) { player.play(page.tracks, at: i) }
+                    TrackRow(track: t) { player.play(page.tracks, at: i, from: source(page)) }
                 }
                 if page.continuation != nil {
                     ProgressView()
@@ -124,6 +124,10 @@ struct PlaylistView: View {
         page?.tracks += more.tracks
         page?.continuation = more.next
     }
+
+    private func source(_ page: PlaylistPage) -> PlaySource {
+        PlaySource(kind: .playlist, ref: page.playlist.id, title: page.playlist.title)
+    }
 }
 
 // MARK: - Album
@@ -144,8 +148,8 @@ struct AlbumView: View {
                     subtitle: albumLine(page.album),
                     description: page.description,
                     canPlay: !page.tracks.isEmpty,
-                    play: { played(page); player.play(page.tracks) },
-                    shuffle: { played(page); player.shuffle(page.tracks) }
+                    play: { played(page); player.play(page.tracks, from: source(page)) },
+                    shuffle: { played(page); player.shuffle(page.tracks, from: source(page)) }
                 ) {
                     ArtistLinks(artists: page.album.artists)
                 }
@@ -153,7 +157,7 @@ struct AlbumView: View {
                 .listRowInsets(EdgeInsets())
 
                 ForEach(Array(page.tracks.enumerated()), id: \.offset) { i, t in
-                    TrackRow(track: t, leading: .number(i + 1)) { played(page); player.play(page.tracks, at: i) }
+                    TrackRow(track: t, leading: .number(i + 1)) { played(page); player.play(page.tracks, at: i, from: source(page)) }
                 }
             }
         }
@@ -168,6 +172,10 @@ struct AlbumView: View {
     /// Played as an album: kept among the recent, for the watch.
     private func played(_ page: AlbumPage) {
         RecentAlbums.shared.note(page.album)
+    }
+
+    private func source(_ page: AlbumPage) -> PlaySource {
+        PlaySource(kind: .album, ref: id, title: page.album.title)
     }
 
     private func albumLine(_ al: AlbumItem) -> String {
@@ -238,7 +246,7 @@ struct ArtistView: View {
                             }
                             .padding(.bottom, 6)
                             ForEach(Array(page.topSongs.enumerated()), id: \.offset) { i, t in
-                                TrackRow(track: t) { player.play(page.topSongs, at: i) }
+                                TrackRow(track: t) { player.play(page.topSongs, at: i, from: PlaySource(kind: .artist, ref: page.artist.name, title: page.artist.name)) }
                                     .padding(.vertical, 4)
                             }
                         }
@@ -297,7 +305,7 @@ struct ArtistView: View {
                     if let mix = page.shuffle {
                         player.startMix(mix, of: page.artist.name)
                     } else {
-                        player.play(page.topSongs)
+                        player.play(page.topSongs, from: PlaySource(kind: .artist, ref: page.artist.name, title: page.artist.name))
                     }
                 } label: {
                     mixLabel(page.shuffle, of: page.artist.name,

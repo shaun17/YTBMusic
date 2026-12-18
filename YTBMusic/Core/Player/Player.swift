@@ -61,6 +61,36 @@ final class Player {
             case .autoplay(let t): "与「\(t.title)」相似"
             }
         }
+
+        /// What its songs are kept as played from: autoplay's from nothing
+        /// chosen.
+        var source: PlaySource? {
+            switch self {
+            case .radio(let t): PlaySource(kind: .radio, ref: t.id, title: t.title)
+            case .channel(let c): PlaySource(kind: .channel, ref: c.id, title: c.title)
+            case .artist(let name, _): PlaySource(kind: .artist, ref: name, title: name)
+            case .autoplay: nil
+            }
+        }
+    }
+
+    /// Where the queue was chosen from: a playlist, an album, an artist's
+    /// songs, a station. Its songs are kept with it in the cache, which
+    /// sorts them by it.
+    private(set) var source: PlaySource?
+    /// The songs of the queue that came from it: not those added to it
+    /// since, nor autoplay's.
+    @ObservationIgnored private var sourceIDs: Set<String> = []
+
+    /// What the song playing was played from, if from anything.
+    var playingSource: PlaySource? {
+        guard let current, sourceIDs.contains(current.id) else { return nil }
+        return source
+    }
+
+    private func setSource(_ source: PlaySource?, _ tracks: [Track]) {
+        self.source = source
+        sourceIDs = source == nil ? [] : Set(tracks.map(\.id))
     }
 
     /// What the queue goes on with, while it goes on: it grows as it nears its end.
@@ -224,8 +254,9 @@ final class Player {
 
     // MARK: Queue
 
-    /// Plays tracks from the one at start, in place of what the queue had.
-    func play(_ tracks: [Track], at start: Int = 0) {
+    /// Plays tracks from the one at start, in place of what the queue had;
+    /// from source, if they are a playlist's, an album's, an artist's.
+    func play(_ tracks: [Track], at start: Int = 0, from source: PlaySource? = nil) {
         let playable = tracks.filter { !$0.unplayable }
         guard !playable.isEmpty else { return }
         let startID = tracks.indices.contains(start) ? tracks[start].id : playable[0].id
@@ -240,11 +271,12 @@ final class Player {
         stopStation()
         queue = playable
         index = first
+        setSource(source, playable)
         load(autoplay: true)
     }
 
-    func shuffle(_ tracks: [Track]) {
-        play(tracks.filter { !$0.unplayable }.shuffled())
+    func shuffle(_ tracks: [Track], from source: PlaySource? = nil) {
+        play(tracks.filter { !$0.unplayable }.shuffled(), from: source)
     }
 
     /// Plays a radio of songs like track, starting with it.
@@ -253,6 +285,7 @@ final class Player {
         queue = [track]
         index = 0
         station = .radio(track)
+        setSource(Station.radio(track).source, queue)
         // Its songs are asked for as it loads, the queue being one long.
         load(autoplay: true)
     }
@@ -295,6 +328,7 @@ final class Player {
             queue = batch.tracks
             index = 0
             self.station = station
+            setSource(station.source, queue)
             channelPlaylists = batch.playlists
             radioToken = batch.token
             stationEnded = batch.ended
@@ -505,7 +539,7 @@ final class Player {
                 // while it plays.
                 currentKey = stream.key
                 AudioCache.setPlaying(stream.key)
-                AudioCache.describe(current ?? track, key: stream.key)
+                AudioCache.describe(current ?? track, key: stream.key, from: playingSource)
                 start(stream, autoplay: autoplay, at: startAt)
                 failuresInARow = 0
                 prefetchNext()
@@ -758,6 +792,8 @@ final class Player {
                 radioToken = batch.token
                 channelPlaylists = batch.playlists
                 stationEnded = batch.ended
+                // A station's more songs, as played from it; autoplay's not.
+                if let s = station.source, s == source { sourceIDs.formUnion(batch.tracks.map(\.id)) }
                 added += merge(batch.tracks)
             }
             radioTask = nil
@@ -1040,6 +1076,9 @@ final class Player {
         var index: Int
         var position: TimeInterval
         var repeatMode: RepeatMode
+        /// Where the queue came from, and which of its songs: none before.
+        var source: PlaySource?
+        var sourceIDs: [String]?
     }
 
     private static var snapshotURL: URL {
@@ -1048,7 +1087,8 @@ final class Player {
 
     /// Keeps the queue and where it was, to go on from after a relaunch.
     func persist() {
-        let snap = Snapshot(queue: queue, index: index, position: position, repeatMode: repeatMode)
+        let snap = Snapshot(queue: queue, index: index, position: position, repeatMode: repeatMode,
+                            source: source, sourceIDs: source == nil ? nil : Array(sourceIDs))
         let url = Self.snapshotURL
         Task.detached(priority: .background) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -1065,6 +1105,8 @@ final class Player {
         index = snap.index
         position = snap.position
         repeatMode = snap.repeatMode
+        source = snap.source
+        sourceIDs = Set(snap.sourceIDs ?? [])
         duration = current?.duration ?? 0
         updateNowPlaying()
     }

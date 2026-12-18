@@ -18,6 +18,8 @@ final class AudioCacheIndex {
         var hq: Int64?
         var lastUsed: Date = .distantPast
         var pinned = false
+        /// Where it was played from, the latest first.
+        var sources: [PlaySource] = []
 
         var bytes: Int64 { (standard ?? 0) + (hq ?? 0) }
     }
@@ -39,6 +41,20 @@ final class AudioCacheIndex {
     /// Songs cached without what they are, listed once played again.
     var untitledCount: Int { entries.values.count(where: { $0.track == nil }) }
 
+    /// What the listed songs were played from, by kind, each with how many.
+    var sourceGroups: [PlaySource.Group] {
+        PlaySource.groups(entries.values.filter { $0.track != nil }.map(\.sources))
+    }
+
+    /// The songs played from source, the latest played first; those played
+    /// from nowhere kept, for none.
+    func tracks(from source: PlaySource?) -> [Track] {
+        entries.values
+            .filter { e in source.map { s in e.sources.contains { $0.id == s.id } } ?? e.sources.isEmpty }
+            .sorted { $0.lastUsed > $1.lastUsed }
+            .compactMap(\.track)
+    }
+
     var totalBytes: Int64 { entries.values.reduce(0) { $0 + $1.bytes } }
 
     // MARK: Updates
@@ -47,7 +63,9 @@ final class AudioCacheIndex {
     func load() async {
         let found = await Task.detached(priority: .utility) { AudioCache.scan() }.value
         var scanned: [String: Entry] = [:]
-        for e in found { Self.add(e.key, track: e.track, bytes: e.bytes, used: e.used, pinned: e.pinned, to: &scanned) }
+        for e in found {
+            Self.add(e.key, track: e.track, bytes: e.bytes, used: e.used, pinned: e.pinned, sources: e.sources, to: &scanned)
+        }
         // What came while the disk was read knows better.
         for (id, live) in entries {
             var e = scanned[id] ?? live
@@ -55,6 +73,7 @@ final class AudioCacheIndex {
             e.standard = live.standard ?? e.standard
             e.hq = live.hq ?? e.hq
             e.lastUsed = max(e.lastUsed, live.lastUsed)
+            if !live.sources.isEmpty { e.sources = live.sources }
             scanned[id] = e
         }
         entries = scanned
@@ -72,15 +91,16 @@ final class AudioCacheIndex {
         await describeUntitled()
     }
 
-    func didComplete(_ key: String, track: Track?, bytes: Int64) {
-        Self.add(key, track: track, bytes: bytes, used: .now, pinned: false, to: &entries)
+    func didComplete(_ key: String, track: Track?, bytes: Int64, sources: [PlaySource]) {
+        Self.add(key, track: track, bytes: bytes, used: .now, pinned: false, sources: sources, to: &entries)
         if let track { Self.keepCovers([track]) }
     }
 
-    func didDescribe(_ key: String, track: Track, played: Bool) {
+    func didDescribe(_ key: String, track: Track, played: Bool, sources: [PlaySource]) {
         let id = AudioStream.videoID(fromKey: key)
         guard entries[id] != nil else { return }
         entries[id]?.track = track
+        if !sources.isEmpty { entries[id]?.sources = sources }
         if played { entries[id]?.lastUsed = .now }
     }
 
@@ -120,13 +140,16 @@ final class AudioCacheIndex {
         entries[videoID] = nil
     }
 
-    private static func add(_ key: String, track: Track?, bytes: Int64, used: Date, pinned: Bool, to entries: inout [String: Entry]) {
+    private static func add(_ key: String, track: Track?, bytes: Int64, used: Date, pinned: Bool, sources: [PlaySource],
+                            to entries: inout [String: Entry]) {
         let id = AudioStream.videoID(fromKey: key)
         var e = entries[id] ?? Entry()
         if key.hasSuffix("~hq") { e.hq = bytes } else { e.standard = bytes }
         e.track = track ?? e.track
         e.lastUsed = max(e.lastUsed, used)
         e.pinned = e.pinned || pinned
+        // Both qualities' sources, the latest first.
+        for source in sources.reversed() { e.sources = PlaySource.adding(source, to: e.sources) }
         entries[id] = e
     }
 
