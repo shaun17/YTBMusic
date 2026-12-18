@@ -6,7 +6,8 @@ import UIKit
 /// tapping there: `-scene play:<videoId>`, `lyrics:<videoId>`,
 /// `queue:<videoId>`, `search:<query>`, `artist:<id>`, `album:<id>`,
 /// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`,
-/// `tab:settings`, `charts:US,JP`, `login:google`, `offline:<videoId>`.
+/// `tab:settings`, `charts:US,JP`, `login:google`, `offline:<videoId>`,
+/// `playtest:<country>`, `skiptest:<country>`.
 /// Playback is muted.
 @MainActor
 enum DebugScene {
@@ -88,6 +89,67 @@ enum DebugScene {
             Task {
                 let groups = (try? await YTMusic.channelGroups()) ?? []
                 if let c = groups.flatMap(\.channels).first(where: { $0.title == value }) { player.startChannel(c) }
+            }
+        case "playtest":
+            // `playtest:<country>`: the songs of its first chart not cached,
+            // played one by one: which are heard, and how the network was
+            // judged when one was not.
+            Task {
+                let network = AppNetwork.shared
+                let index = AudioCacheIndex.shared
+                while !index.isLoaded { try? await Task.sleep(for: .milliseconds(200)) }
+                guard let chart = try? await YTMusic.charts(in: value).first,
+                      let page = try? await YTMusic.playlist(chart.id) else { print("[playtest] no chart"); return }
+                let tracks = page.tracks.filter { !$0.unplayable && !index.isCached($0.id) }.prefix(12)
+                var heard = 0
+                for t in tracks {
+                    player.errorMessage = nil
+                    let start = Date.now
+                    player.play([t])
+                    var result = "timeout"
+                    while Date.now.timeIntervalSince(start) < 20 {
+                        if player.current?.id == t.id, player.position > 0.5 { result = "ok"; heard += 1; break }
+                        if let e = player.errorMessage { result = "error: \(e)"; break }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    let ms = Int(Date.now.timeIntervalSince(start) * 1000)
+                    print("[playtest] \(t.id) \(result) \(ms)ms canPlay=\(player.canPlay(t)) offline=\(network.isOffline) system=\(network.systemOnline) unreachable=\(network.unreachable) manual=\(network.manualOffline) \(t.title)")
+                }
+                print("[playtest] done \(heard)/\(tracks.count) heard")
+            }
+        case "skiptest":
+            // `skiptest:<country>`: its first chart's songs not cached, as a
+            // queue started in a bad moment on a good network (a request
+            // timing out, the probe after it failing): none should be
+            // passed over. With `-probesLost 2`, a network that goes
+            // nowhere: it should be found so.
+            Task {
+                let network = AppNetwork.shared
+                let index = AudioCacheIndex.shared
+                while !index.isLoaded { try? await Task.sleep(for: .milliseconds(200)) }
+                guard let chart = try? await YTMusic.charts(in: value).first,
+                      let page = try? await YTMusic.playlist(chart.id) else { print("[skiptest] no chart"); return }
+                let tracks = Array(page.tracks.filter { !$0.unplayable && !index.isCached($0.id) }.prefix(12))
+                // Chosen while another plays, as a listener does.
+                if let playing = index.tracks.first {
+                    player.play([playing])
+                    for _ in 0..<40 where player.position < 0.5 { try? await Task.sleep(for: .milliseconds(250)) }
+                }
+                let lost = args.firstIndex(of: "-probesLost").flatMap { j in j + 1 < args.count ? Int(args[j + 1]) : nil } ?? 1
+                DebugFaults.arm(requests: 1, probes: lost)
+                player.play(tracks)
+                var notes: [String] = []
+                var foundGone = false
+                let start = Date.now
+                while Date.now.timeIntervalSince(start) < 20 {
+                    if let e = player.errorMessage, notes.last != e { notes.append(e) }
+                    if network.unreachable { foundGone = true }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                let verdict = lost < 2
+                    ? (player.index == 0 && player.position > 0.5 && !foundGone ? "GREEN" : "RED")
+                    : (foundGone ? "GREEN" : "RED")
+                print("[skiptest] \(verdict) probesLost=\(lost) foundGone=\(foundGone) passed over \(player.index) of \(tracks.count), at \(player.current?.title ?? "-") \(Int(player.position))s playing=\(player.isPlaying) offline=\(network.isOffline) unreachable=\(network.unreachable) notes=\(notes)")
             }
         case "charts":
             // `charts:<codes>`: Home's charts for countries joined by

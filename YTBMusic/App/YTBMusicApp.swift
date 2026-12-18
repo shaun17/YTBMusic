@@ -22,7 +22,9 @@ struct YTBMusicApp: App {
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
             case .background: Player.shared.persist()
-            case .active: InnerTube.warmUp()
+            case .active:
+                InnerTube.warmUp()
+                AppNetwork.shared.recheck()
             default: break
             }
         }

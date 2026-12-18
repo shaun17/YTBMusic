@@ -19,6 +19,8 @@
 		3A55A6DADD524102D405B247 /* LocalAudioServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC483611FCF3340DD718CF47 /* LocalAudioServer.swift */; };
 		3AD32DE0DFD276E24563269C /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = D28157A212416651A6339860 /* Models.swift */; };
 		3BDF8EB35B55D298795E7450 /* MiniPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19F355E21B6EE75E3C6F48C3 /* MiniPlayer.swift */; };
+		3CBDD52732AF4848D33EB44D /* DebugFaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57A95ECF4EBCC187AEA4FB75 /* DebugFaults.swift */; };
+		3E05451B7DB5B553E64811ED /* ProbeConfirmTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6357E31D2C56EEDBC10EBD13 /* ProbeConfirmTests.swift */; };
 		3F84D39657876897ADA3A0B8 /* AudioDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6B66E603D7D5B462A9715C6 /* AudioDownload.swift */; };
 		45F09D7D253995DD410BDE48 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C17E1528523E44EC81BEC3FE /* Assets.xcassets */; };
 		49062BE07FDBDC0278369774 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8082113202981A047B443CA0 /* SearchView.swift */; };
@@ -113,8 +115,10 @@
 		485C1F0F66FE385B03FD476F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		4BA40006473658C5260B5D77 /* LyricsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsStore.swift; sourceTree = "<group>"; };
 		4F1F6A38C2C3652B0DD23A43 /* YTMusic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YTMusic.swift; sourceTree = "<group>"; };
+		57A95ECF4EBCC187AEA4FB75 /* DebugFaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugFaults.swift; sourceTree = "<group>"; };
 		5D601A2183283F9FB1ED887F /* Parse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Parse.swift; sourceTree = "<group>"; };
 		62ED0D951FAB2B3CCB09362E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		6357E31D2C56EEDBC10EBD13 /* ProbeConfirmTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProbeConfirmTests.swift; sourceTree = "<group>"; };
 		64D0C0A5F31751BF0C8EFD38 /* NowPlayingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingView.swift; sourceTree = "<group>"; };
 		66DA534F42E9D6D0BD92555A /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
 		69CDDFDCD8F114CBAE42C14A /* RegionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionsTests.swift; sourceTree = "<group>"; };
@@ -205,6 +209,7 @@
 			children = (
 				255F8141F70D95E4C92A6649 /* OfflineCacheTests.swift */,
 				E5BD0B20B8726CD634AA42CE /* OfflineStorageTests.swift */,
+				6357E31D2C56EEDBC10EBD13 /* ProbeConfirmTests.swift */,
 				8A0D80D6ED453D8DA0852AB6 /* QueueStepTests.swift */,
 				69CDDFDCD8F114CBAE42C14A /* RegionsTests.swift */,
 			);
@@ -233,6 +238,7 @@
 		492FCC067FDB7F235F865DFD /* App */ = {
 			isa = PBXGroup;
 			children = (
+				57A95ECF4EBCC187AEA4FB75 /* DebugFaults.swift */,
 				4809AED7CFBF7DCE770153C7 /* DebugScene.swift */,
 				02159C224A20410D4C5EFBF5 /* YTBMusicApp.swift */,
 			);
@@ -546,6 +552,7 @@
 				E99F77F798F675328BB099F1 /* CachedSongsView.swift in Sources */,
 				9C6E50DE542EBBFC5C4420CA /* Cipher.swift in Sources */,
 				161D8657E2E288512FDDE44B /* CoverStore.swift in Sources */,
+				3CBDD52732AF4848D33EB44D /* DebugFaults.swift in Sources */,
 				7F2030717B1DA552521D3FAE /* DebugScene.swift in Sources */,
 				1C77A5E1907FE3E53EAC51CF /* DetailViews.swift in Sources */,
 				185ED3642FD064AC21803764 /* HomeHighlights.swift in Sources */,
@@ -586,6 +593,7 @@
 			files = (
 				6E3797EAAF82E9BB3E4786C9 /* OfflineCacheTests.swift in Sources */,
 				F781B87D5A31C84041E7588C /* OfflineStorageTests.swift in Sources */,
+				3E05451B7DB5B553E64811ED /* ProbeConfirmTests.swift in Sources */,
 				C82E7A72015A3053CB8B16FA /* QueueStepTests.swift in Sources */,
 				DDA4A71A5852EFF418B530B0 /* RegionsTests.swift in Sources */,
 			);

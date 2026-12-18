@@ -480,7 +480,16 @@ final class Player {
 
         loadTask = Task {
             do {
-                var stream = try await stream(for: track.id)
+                var stream: AudioStream
+                do {
+                    stream = try await self.stream(for: track.id)
+                } catch let error where error.isNetworkFailure && !network.isOffline {
+                    // A request lost on a network that works (a connection
+                    // gone stale in the background, a second without
+                    // signal): asked once more rather than passed over.
+                    guard await network.verify(), !Task.isCancelled, current?.id == track.id else { throw error }
+                    stream = try await self.stream(for: track.id)
+                }
                 // Not yet on disk: played as HLS from the local server, out
                 // of its download, which starts now.
                 if !stream.url.isFileURL, (stream.size ?? 0) > 0,

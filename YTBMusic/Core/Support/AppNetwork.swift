@@ -15,8 +15,8 @@ final class AppNetwork {
 
     /// The system has a path out.
     private(set) var systemOnline = true
-    /// Requests fail though the system has a path: probed again every half
-    /// minute till one comes through.
+    /// Requests fail though the system has a path: probed again every
+    /// quarter minute till one comes through.
     private(set) var unreachable = false
     /// Offline by choice: not even probed.
     var manualOffline: Bool = UserDefaults.standard.bool(forKey: AppNetwork.manualKey) {
@@ -27,6 +27,8 @@ final class AppNetwork {
             if !manualOffline, systemOnline {
                 // Whatever was found before goes: asked afresh.
                 unreachable = false
+                retrying?.cancel()
+                retrying = nil
                 Task { _ = await verify() }
             }
             changed(wasOffline: was)
@@ -86,11 +88,11 @@ final class AppNetwork {
     }
 
     /// Probes now, and says whether the network goes anywhere: at most a
-    /// few seconds.
+    /// few seconds, a dozen when it goes nowhere.
     func verify() async -> Bool {
         if manualOffline || !systemOnline { return false }
         if let probing { return await probing.value }
-        let task = Task { await Self.probe() }
+        let task = Task { await Self.confirm { await Self.probe() } }
         probing = task
         let ok = await task.value
         probing = nil
@@ -98,7 +100,27 @@ final class AppNetwork {
         return ok
     }
 
+    /// Back in the foreground, or wherever the network may have come back:
+    /// found unreachable before, probed now rather than at the next turn.
+    func recheck() {
+        guard unreachable else { return }
+        Task { _ = await verify() }
+    }
+
+    /// Whether the network goes anywhere, by a probe, and when it finds
+    /// nothing, by another a moment later: one request lost (to a
+    /// connection gone stale in the background, a second without signal)
+    /// does not take a working network for gone.
+    nonisolated static func confirm(_ probe: @Sendable () async -> Bool, after pause: Duration = .seconds(1)) async -> Bool {
+        if await probe() { return true }
+        try? await Task.sleep(for: pause)
+        return await probe()
+    }
+
     nonisolated static func probe() async -> Bool {
+        #if DEBUG
+        if DebugFaults.failsProbe() { return false }
+        #endif
         var req = URLRequest(url: probeURL)
         req.httpMethod = "HEAD"
         guard let (_, resp) = try? await probeSession.data(for: req), let http = resp as? HTTPURLResponse else { return false }
@@ -127,7 +149,7 @@ final class AppNetwork {
         } else if retrying == nil {
             retrying = Task { [weak self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(30))
+                    try? await Task.sleep(for: .seconds(15))
                     guard let self, !Task.isCancelled, self.unreachable else { return }
                     _ = await self.verify()
                 }

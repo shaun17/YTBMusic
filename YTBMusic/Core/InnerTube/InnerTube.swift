@@ -115,6 +115,9 @@ enum InnerTube {
             let data: Data
             let response: URLResponse
             do {
+                #if DEBUG
+                if DebugFaults.failsRequest() { throw URLError(.timedOut) }
+                #endif
                 (data, response) = try await session.data(for: request)
             } catch {
                 AppNetwork.report(error)
