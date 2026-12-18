@@ -32,15 +32,56 @@ struct PlaySourceTests {
     }
 
     @Test func groupedByKindTheMostSongsFirst() {
-        let groups = PlaySource.groups([[jpop], [jpop, chart], [album], [chart], [chart], []])
+        let songs = [[jpop], [jpop, chart], [album], [chart], [chart], []].enumerated().map { i, sources in
+            (Track(id: String(i), title: "Song"), sources)
+        }
+        let categories = PlaySource.Categories(songs)
+        let groups = categories.groups
         #expect(groups.map(\.kind) == [.channel, .playlist, .album])
-        #expect(groups[0].sources == [PlaySource.Count(source: jpop, count: 2)])
+        #expect(categories.tracks(from: jpop).map(\.id) == ["0", "1"])
         #expect(groups[1].sources.first?.count == 3)
+        #expect(categories.tracks(from: nil).map(\.id) == ["5"])
     }
 
     @Test func aSongCountsOnceForASource() {
-        let groups = PlaySource.groups([[jpop, jpop]])
-        #expect(groups.first?.sources.first?.count == 1)
+        let song = Track(id: "1", title: "Song")
+        let categories = PlaySource.Categories([(song, [jpop, jpop])])
+        #expect(categories.tracks(from: jpop) == [song])
+    }
+
+    @Test func oldCacheWithoutSourcesUsesEveryCreditAndAlbum() {
+        let a = ArtistRef(id: "a", name: "Artist")
+        let guest = ArtistRef(id: nil, name: "Guest")
+        let duet = Track(id: "1", title: "Duet", artists: [a, guest, a], album: AlbumRef(id: album.ref, name: album.title))
+        let solo = Track(id: "2", title: "Solo", artists: [ArtistRef(id: "a", name: "Old name")])
+        let categories = PlaySource.Categories([(duet, []), (solo, [])])
+        let artists = categories.groups.first { $0.kind == .artist }?.sources ?? []
+        #expect(artists.map { $0.source.title } == ["Artist", "Guest"])
+        #expect(artists.map { $0.tracks.map(\.id) } == [["1", "2"], ["1"]])
+        #expect(categories.tracks(from: album) == [duet])
+        #expect(categories.tracks(from: nil).isEmpty)
+    }
+
+    @Test func creditsAndRecordedSourcesCoexistWithoutDuplicateCategories() {
+        let artist = PlaySource(kind: .artist, ref: "Artist", title: "Artist")
+        let song = Track(id: "1", title: "Song", artists: [ArtistRef(id: "UC1", name: artist.title)],
+                         album: AlbumRef(id: album.ref, name: album.title))
+        let radio = PlaySource(kind: .radio, ref: "seed", title: "Radio")
+        let categories = PlaySource.Categories([(song, [artist, album, chart, jpop, radio])])
+        #expect(categories.groups.flatMap(\.sources).count == 5)
+        for source in [chart, jpop, radio, album] {
+            #expect(categories.tracks(from: source) == [song])
+        }
+    }
+
+    @Test func sameNameDifferentIDsStaySeparateAndBlankCreditsAreUnclassified() {
+        let a = Track(id: "1", title: "Song", artists: [ArtistRef(id: "a", name: "Same")])
+        let b = Track(id: "2", title: "Song", artists: [ArtistRef(id: "b", name: "Same")])
+        let blank = Track(id: "3", title: "Song", artists: [ArtistRef(id: nil, name: "  ")],
+                          album: AlbumRef(id: nil, name: " "))
+        let categories = PlaySource.Categories([(a, []), (b, []), (blank, [])])
+        #expect(categories.groups.first?.sources.count == 2)
+        #expect(categories.tracks(from: nil) == [blank])
     }
 
     @Test func metaKeptBeforeReadsWithoutSources() throws {

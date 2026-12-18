@@ -968,12 +968,16 @@ final class Player {
     /// online, the downloads go on, and the next song is fetched ahead.
     private func networkChanged() {
         if network.isOffline {
+            cacheIndex.pauseGenreLookup()
             if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { skipIfStalledOffline() }
         } else {
             stallTask?.cancel()
             AudioDownload.resumeAll()
             if player.currentItem != nil { prefetchNext() }
-            Task { await cacheIndex.describeUntitled() }
+            Task {
+                await cacheIndex.describeUntitled()
+                cacheIndex.identifyGenres()
+            }
         }
     }
 

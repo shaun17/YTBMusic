@@ -125,6 +125,9 @@ struct TrackMenu: View {
         Button("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext(track) }
         Button("加入播放队列", systemImage: "text.append") { player.enqueue(track) }
         Button("开始电台", systemImage: "dot.radiowaves.left.and.right") { player.startRadio(from: track) }
+        if AudioCacheIndex.shared.isCached(track.id) {
+            GenreMenu(trackID: track.id)
+        }
         Divider()
         if let artist = track.artists.first(where: { $0.id != nil }), let id = artist.id {
             Button("前往歌手：\(artist.name)", systemImage: "music.microphone") { router.open(.artist(id)) }
@@ -134,6 +137,30 @@ struct TrackMenu: View {
         }
         ShareLink(item: URL(string: "https://music.youtube.com/watch?v=\(track.id)")!) {
             Label("分享", systemImage: "square.and.arrow.up")
+        }
+    }
+}
+
+private struct GenreMenu: View {
+    let trackID: String
+
+    var body: some View {
+        let index = AudioCacheIndex.shared
+        let selection = Binding<MusicGenre?>(
+            get: { index.genres.correction(for: trackID) },
+            set: { genre in
+                index.genres.set(genre, for: trackID)
+                if genre == nil { index.identifyGenres() }
+            }
+        )
+        Menu("曲风 · \(index.genre(for: trackID).title)", systemImage: "waveform") {
+            Picker("曲风", selection: selection) {
+                Text("自动识别").tag(nil as MusicGenre?)
+                ForEach(MusicGenre.allCases, id: \.self) { genre in
+                    Text(genre.title).tag(Optional(genre))
+                }
+            }
+            .pickerStyle(.inline)
         }
     }
 }

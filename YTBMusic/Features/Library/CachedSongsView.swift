@@ -2,10 +2,21 @@ import SwiftUI
 
 /// The songs all on disk, the latest played first: what plays offline,
 /// on a plane say. Found by name, played, shuffled, or taken out; or
-/// sorted by what they were played from, a kind of music each.
+/// grouped by style, credits or playback source.
 struct CachedSongsView: View {
     enum Mode: String {
-        case songs, sources
+        // Keep the previous 分类 selection on the new genre page.
+        case songs, genres = "sources", artists, albums, origins
+
+        var prompt: String {
+            switch self {
+            case .songs: "搜索已缓存的歌"
+            case .genres: "搜索曲风"
+            case .artists: "搜索歌手"
+            case .albums: "搜索专辑"
+            case .origins: "搜索播放来源"
+            }
+        }
     }
 
     @AppStorage("cachedSongsMode") private var mode = Mode.songs
@@ -27,25 +38,35 @@ struct CachedSongsView: View {
     }
 
     private var shownGroups: [PlaySource.Group] {
+        guard mode != .songs, mode != .genres else { return [] }
         let q = trimmedQuery
-        guard !q.isEmpty else { return index.sourceGroups }
-        return index.sourceGroups.compactMap { group in
-            var g = group
-            g.sources = group.sources.filter { $0.source.title.localizedStandardContains(q) }
-            return g.sources.isEmpty ? nil : g
+        return index.categories.groups.compactMap { group in
+            switch group.kind {
+            case .artist: guard mode == .artists else { return nil }
+            case .album: guard mode == .albums else { return nil }
+            case .playlist, .radio, .channel: guard mode == .origins else { return nil }
+            }
+            guard !q.isEmpty else { return group }
+            let matches = group.sources.filter { $0.source.title.localizedStandardContains(q) }
+            return matches.isEmpty ? nil : PlaySource.Group(kind: group.kind, sources: matches)
         }
     }
 
     var body: some View {
         @Bindable var network = network
-        let tracks = shownTracks
+        let tracks = mode == .songs ? shownTracks : []
         let groups = shownGroups
-        let unsorted = trimmedQuery.isEmpty ? index.tracks(from: nil).count : 0
+        let genres = mode == .genres ? index.genreGroups.filter {
+            trimmedQuery.isEmpty || $0.genre.title.localizedStandardContains(trimmedQuery)
+        } : []
         List {
             if !index.tracks.isEmpty {
                 Picker("显示", selection: $mode) {
                     Text("歌曲").tag(Mode.songs)
-                    Text("分类").tag(Mode.sources)
+                    Text("曲风").tag(Mode.genres)
+                    Text("歌手").tag(Mode.artists)
+                    Text("专辑").tag(Mode.albums)
+                    Text("来源").tag(Mode.origins)
                 }
                 .pickerStyle(.segmented)
                 .listRowSeparator(.hidden)
@@ -53,29 +74,54 @@ struct CachedSongsView: View {
             switch mode {
             case .songs:
                 CachedTrackSections(tracks: tracks, footer: index.tracks.isEmpty ? nil : footer)
-            case .sources:
+            case .genres:
+                Section {
+                    ForEach(genres, id: \.genre) { item in
+                        NavigationLink {
+                            CachedGenreView(genre: item.genre)
+                        } label: {
+                            SourceRow(title: item.genre.title, count: item.tracks.count,
+                                      symbol: "waveform", cover: item.tracks.first)
+                        }
+                        .contextMenu {
+                            Button("播放", systemImage: "play.fill") { Player.shared.play(item.tracks) }
+                            Button("随机播放", systemImage: "shuffle") { Player.shared.shuffle(item.tracks) }
+                        }
+                    }
+                } footer: {
+                    if trimmedQuery.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            if index.identifyingGenres {
+                                HStack {
+                                    ProgressView().controlSize(.small)
+                                    Text("正在识别曲风…")
+                                }
+                            }
+                            Text("长按歌曲可修改曲风。")
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            case .artists, .albums, .origins:
                 ForEach(groups) { group in
-                    Section(group.kind.heading) {
+                    Section {
                         ForEach(group.sources, id: \.source.id) { item in
                             NavigationLink {
                                 CachedSourceView(source: item.source)
                             } label: {
                                 SourceRow(title: item.source.title, count: item.count, symbol: group.kind.symbol,
-                                          cover: index.tracks(from: item.source).first)
+                                          cover: item.tracks.first)
                             }
                         }
+                    } header: {
+                        if mode == .origins { Text(group.kind.heading) }
                     }
                 }
-                if unsorted > 0 {
-                    Section {
-                        NavigationLink {
-                            CachedSourceView(source: nil)
-                        } label: {
-                            SourceRow(title: "未分类", count: unsorted, symbol: "tray", cover: nil)
-                        }
-                    } footer: {
-                        Text("缓存时还没记下来源的歌。从电台、歌单、专辑或歌手页再播放一次，就会归到对应的分类。")
-                    }
+                if groups.isEmpty, trimmedQuery.isEmpty, !index.tracks.isEmpty {
+                    Text(mode == .origins ? "从流派电台、歌单或单曲电台播放后，来源会显示在这里。" : "缓存的歌曲暂时没有这项信息。")
+                        .foregroundStyle(.secondary)
+                        .listRowSeparator(.hidden)
                 }
             }
         }
@@ -89,11 +135,13 @@ struct CachedSongsView: View {
                          ? "有 \(index.untitledCount) 首以前缓存的歌缺少歌曲信息，再次播放后会出现在这里。"
                          : "听过的歌会自动缓存在这里，没有网络时也能播放。")
                 }
-            } else if !trimmedQuery.isEmpty, mode == .songs ? tracks.isEmpty : groups.isEmpty {
+            } else if !trimmedQuery.isEmpty, tracks.isEmpty, groups.isEmpty, genres.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
         }
-        .searchable(text: $query, prompt: mode == .songs ? "搜索已缓存的歌" : "搜索分类")
+        .searchable(text: $query, prompt: mode.prompt)
+        .onChange(of: mode) { query = "" }
+        .onAppear { index.identifyGenres() }
         .navigationTitle("已缓存")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -114,23 +162,38 @@ struct CachedSongsView: View {
     }
 }
 
-/// The cached songs played from one source, or from none: played,
-/// shuffled or taken out, offline too.
-struct CachedSourceView: View {
-    let source: PlaySource?
+private struct CachedGenreView: View {
+    let genre: MusicGenre
 
     var body: some View {
-        let tracks = AudioCacheIndex.shared.tracks(from: source)
+        let index = AudioCacheIndex.shared
+        CachedCollection(title: genre.title, tracks: index.tracks.filter { index.genre(for: $0.id) == genre })
+    }
+}
+
+private struct CachedSourceView: View {
+    let source: PlaySource
+
+    var body: some View {
+        CachedCollection(title: source.title, tracks: AudioCacheIndex.shared.categories.tracks(from: source))
+    }
+}
+
+private struct CachedCollection: View {
+    let title: String
+    let tracks: [Track]
+
+    var body: some View {
         List {
             CachedTrackSections(tracks: tracks, footer: tracks.isEmpty ? nil : "\(tracks.count) 首")
         }
         .listStyle(.plain)
         .overlay {
             if tracks.isEmpty {
-                ContentUnavailableView("这里的歌都已删除", systemImage: "music.note")
+                ContentUnavailableView("这里暂时没有歌曲", systemImage: "music.note")
             }
         }
-        .navigationTitle(source?.title ?? "未分类")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }
 }

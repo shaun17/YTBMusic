@@ -194,11 +194,12 @@ enum DebugScene {
                     try? await Task.sleep(for: .milliseconds(500))
                 }
                 print("[sources] cached \(played.count(where: index.isCached))/\(played.count) after \(Int(Date.now.timeIntervalSince(waited)))s")
-                for g in index.sourceGroups {
+                let categories = index.categories
+                for g in categories.groups {
                     print("[sources] \(g.kind.heading): \(g.sources.map { "\($0.source.title) \($0.count)" })")
                 }
-                print("[sources] unsorted \(index.tracks(from: nil).count)")
-                UserDefaults.standard.set(CachedSongsView.Mode.sources.rawValue, forKey: "cachedSongsMode")
+                print("[sources] unsorted \(categories.tracks(from: nil).count)")
+                UserDefaults.standard.set(CachedSongsView.Mode.origins.rawValue, forKey: "cachedSongsMode")
                 router.tab = .library
                 router.libraryPath.append(LibraryRoute.cached)
                 print("[sources] done")

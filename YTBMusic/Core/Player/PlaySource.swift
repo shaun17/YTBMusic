@@ -1,8 +1,6 @@
 import Foundation
 
-/// Where songs were played from: a mood or genre's channel, a playlist or
-/// chart, an album, an artist, a song's radio. Kept with a song's audio,
-/// it sorts the cached songs, a kind of music each.
+/// A recorded playback source or a category inferred from a cached song's credits.
 struct PlaySource: Codable, Hashable, Sendable, Identifiable {
     enum Kind: String, Codable, Sendable, CaseIterable {
         case channel, playlist, album, artist, radio
@@ -30,7 +28,7 @@ struct PlaySource: Codable, Hashable, Sendable, Identifiable {
     }
 
     var kind: Kind
-    /// The channel's, playlist's, album's or seed song's ID; the artist's name.
+    /// A stable ID when available, otherwise a name.
     var ref: String
     var title: String
 
@@ -47,40 +45,74 @@ struct PlaySource: Codable, Hashable, Sendable, Identifiable {
         return Array(([source] + sources.filter { $0.id != source.id }).prefix(kept))
     }
 
-    /// A source with how many songs it gave.
-    struct Count: Hashable, Sendable {
-        var source: PlaySource
-        var count: Int
+    /// Credits describe the song itself. Fall back to the page it came from
+    /// when credits are missing. Inferred categories never evict a saved source.
+    private static func categories(for track: Track, recorded: [PlaySource]) -> [PlaySource] {
+        let artists = track.artists.compactMap { artist -> PlaySource? in
+            let name = artist.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            let id = artist.id ?? ""
+            return PlaySource(kind: .artist, ref: id.isEmpty ? name : id, title: name)
+        }
+        let albumName = track.album?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var result = recorded.filter { source in
+            switch source.kind {
+            case .artist: artists.isEmpty
+            case .album: albumName.isEmpty
+            case .playlist, .channel, .radio: true
+            }
+        }
+        result += artists
+        if !albumName.isEmpty {
+            let id = track.album?.id ?? ""
+            let ref = id.isEmpty ? "name:\(artists.first?.ref ?? ""):\(albumName)" : id
+            result.append(PlaySource(kind: .album, ref: ref, title: albumName))
+        }
+        return result
     }
 
-    /// A kind's sources, as the cached page lists them.
-    struct Group: Identifiable, Hashable, Sendable {
-        var kind: Kind
-        var sources: [Count]
+    struct Category: Sendable {
+        let source: PlaySource
+        var tracks: [Track] = []
+        var count: Int { tracks.count }
+    }
+
+    struct Group: Identifiable, Sendable {
+        let kind: Kind
+        var sources: [Category]
         var id: Kind { kind }
     }
 
-    /// The sources of songs, each with how many it gave, by kind in the
-    /// order kinds go, the most songs first.
-    static func groups(_ songs: [[PlaySource]]) -> [Group] {
-        var counts: [String: Count] = [:]
-        for sources in songs {
-            var seen = Set<String>()
-            for s in sources where seen.insert(s.id).inserted {
-                counts[s.id, default: Count(source: s, count: 0)].count += 1
+    /// Songs arrive most recently played first, also the order of each
+    /// category's contents. A duet belongs to both artists, once each.
+    struct Categories: Sendable {
+        let groups: [Group]
+        private var byID: [String: Category] = [:]
+        private var unclassified: [Track] = []
+
+        init(_ songs: [(track: Track, sources: [PlaySource])]) {
+            for (track, sources) in songs {
+                let labels = PlaySource.categories(for: track, recorded: sources)
+                if labels.isEmpty { unclassified.append(track) }
+                var seen = Set<String>()
+                for label in labels where seen.insert(label.id).inserted {
+                    byID[label.id, default: Category(source: label)].tracks.append(track)
+                }
+            }
+            let byKind = Dictionary(grouping: byID.values, by: { $0.source.kind })
+            groups = Kind.allCases.compactMap { kind in
+                guard let items = byKind[kind] else { return nil }
+                let sorted = items.sorted { a, b in
+                    if a.count != b.count { return a.count > b.count }
+                    return a.source.title.localizedStandardCompare(b.source.title) == .orderedAscending
+                }
+                return Group(kind: kind, sources: sorted)
             }
         }
-        var groups: [Group] = []
-        for kind in Kind.allCases {
-            let found: [Count] = counts.values.filter { $0.source.kind == kind }.sorted(by: before)
-            if !found.isEmpty { groups.append(Group(kind: kind, sources: found)) }
-        }
-        return groups
-    }
 
-    /// The most songs first, then by title.
-    private static func before(_ a: Count, _ b: Count) -> Bool {
-        if a.count != b.count { return a.count > b.count }
-        return a.source.title.localizedStandardCompare(b.source.title) == .orderedAscending
+        func tracks(from source: PlaySource?) -> [Track] {
+            guard let source else { return unclassified }
+            return byID[source.id]?.tracks ?? []
+        }
     }
 }
