@@ -85,7 +85,7 @@ enum WatchService {
     static func play(albumID: String) async throws {
         let page = try await YTMusic.album(albumID)
         guard page.tracks.contains(where: { !$0.unplayable }) else { throw MusicError.empty }
-        Player.shared.play(page.tracks)
+        Player.shared.play(page.tracks, from: PlaySource(kind: .album, ref: albumID, title: page.album.title))
         RecentAlbums.shared.note(page.album)
     }
 

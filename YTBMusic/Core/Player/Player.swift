@@ -61,6 +61,36 @@ final class Player {
             case .autoplay(let t): "与「\(t.title)」相似"
             }
         }
+
+        /// What its songs are kept as played from: autoplay's from nothing
+        /// chosen.
+        var source: PlaySource? {
+            switch self {
+            case .radio(let t): PlaySource(kind: .radio, ref: t.id, title: t.title)
+            case .channel(let c): PlaySource(kind: .channel, ref: c.id, title: c.title)
+            case .artist(let name, _): PlaySource(kind: .artist, ref: name, title: name)
+            case .autoplay: nil
+            }
+        }
+    }
+
+    /// Where the queue was chosen from: a playlist, an album, an artist's
+    /// songs, a station. Its songs are kept with it in the cache, which
+    /// sorts them by it.
+    private(set) var source: PlaySource?
+    /// The songs of the queue that came from it: not those added to it
+    /// since, nor autoplay's.
+    @ObservationIgnored private var sourceIDs: Set<String> = []
+
+    /// What the song playing was played from, if from anything.
+    var playingSource: PlaySource? {
+        guard let current, sourceIDs.contains(current.id) else { return nil }
+        return source
+    }
+
+    private func setSource(_ source: PlaySource?, _ tracks: [Track]) {
+        self.source = source
+        sourceIDs = source == nil ? [] : Set(tracks.map(\.id))
     }
 
     /// What the queue goes on with, while it goes on: it grows as it nears its end.
@@ -126,7 +156,7 @@ final class Player {
         premiumIssues = [:]
         lastPremiumIssue = nil
         streams = [:]
-        if Auth.shared.isSignedIn, quality == .high {
+        if Auth.shared.isSignedIn {
             Task.detached(priority: .utility) { await PlayerSolver.shared.prepare() }
         }
     }
@@ -220,12 +250,15 @@ final class Player {
         }
         setUpRemoteCommands()
         restore()
+        // Even with nothing restored: the widget may still show a song.
+        WidgetPublisher.shared.playerChanged()
     }
 
     // MARK: Queue
 
-    /// Plays tracks from the one at start, in place of what the queue had.
-    func play(_ tracks: [Track], at start: Int = 0) {
+    /// Plays tracks from the one at start, in place of what the queue had;
+    /// from source, if they are a playlist's, an album's, an artist's.
+    func play(_ tracks: [Track], at start: Int = 0, from source: PlaySource? = nil) {
         let playable = tracks.filter { !$0.unplayable }
         guard !playable.isEmpty else { return }
         let startID = tracks.indices.contains(start) ? tracks[start].id : playable[0].id
@@ -240,11 +273,12 @@ final class Player {
         stopStation()
         queue = playable
         index = first
+        setSource(source, playable)
         load(autoplay: true)
     }
 
-    func shuffle(_ tracks: [Track]) {
-        play(tracks.filter { !$0.unplayable }.shuffled())
+    func shuffle(_ tracks: [Track], from source: PlaySource? = nil) {
+        play(tracks.filter { !$0.unplayable }.shuffled(), from: source)
     }
 
     /// Plays a radio of songs like track, starting with it.
@@ -253,6 +287,7 @@ final class Player {
         queue = [track]
         index = 0
         station = .radio(track)
+        setSource(Station.radio(track).source, queue)
         // Its songs are asked for as it loads, the queue being one long.
         load(autoplay: true)
     }
@@ -295,6 +330,7 @@ final class Player {
             queue = batch.tracks
             index = 0
             self.station = station
+            setSource(station.source, queue)
             channelPlaylists = batch.playlists
             radioToken = batch.token
             stationEnded = batch.ended
@@ -450,7 +486,7 @@ final class Player {
 
     // MARK: Loading
 
-    private func load(autoplay: Bool, startAt: TimeInterval = 0) {
+    private func load(autoplay: Bool, startAt: TimeInterval = 0, anonymous: Bool = false) {
         #if DEBUG
         loadStarted = .now
         #endif
@@ -480,7 +516,16 @@ final class Player {
 
         loadTask = Task {
             do {
-                var stream = try await stream(for: track.id)
+                var stream: AudioStream
+                do {
+                    stream = try await self.stream(for: track.id, anonymous: anonymous)
+                } catch let error where error.isNetworkFailure && !network.isOffline {
+                    // A request lost on a network that works (a connection
+                    // gone stale in the background, a second without
+                    // signal): asked once more rather than passed over.
+                    guard await network.verify(), !Task.isCancelled, current?.id == track.id else { throw error }
+                    stream = try await self.stream(for: track.id, anonymous: anonymous)
+                }
                 // Not yet on disk: played as HLS from the local server, out
                 // of its download, which starts now.
                 if !stream.url.isFileURL, (stream.size ?? 0) > 0,
@@ -496,7 +541,7 @@ final class Player {
                 // while it plays.
                 currentKey = stream.key
                 AudioCache.setPlaying(stream.key)
-                AudioCache.describe(current ?? track, key: stream.key)
+                AudioCache.describe(current ?? track, key: stream.key, from: playingSource)
                 start(stream, autoplay: autoplay, at: startAt)
                 failuresInARow = 0
                 prefetchNext()
@@ -580,68 +625,91 @@ final class Player {
             failed(track, MusicError.notCached)
             return
         }
+        // A signed URL may resolve but fail when the CDN serves it.
+        // Spend the single retry on a different source in that case.
+        let usedAccount = currentKey.flatMap { streams[$0] }?.fromAccount == true
         streams[AudioStream.cacheKey(track.id, hq: false)] = nil
         streams[AudioStream.cacheKey(track.id, hq: true)] = nil
         if !retriedExpired {
             let at = position
             let wasPlaying = isPlaying
-            load(autoplay: wasPlaying, startAt: at)
+            load(autoplay: wasPlaying, startAt: at, anonymous: usedAccount)
             retriedExpired = true
             return
         }
         failed(track, error ?? MusicError.unavailable(nil))
     }
 
-    /// Where a song streams from: from disk if all of it is there (at
-    /// 256 kbps even when 128 is asked for: it costs nothing), else
-    /// Premium's 256 kbps when wanted and the account has it, else anyone's
-    /// 128 kbps. Offline, from disk or not at all.
-    private func stream(for id: String) async throws -> AudioStream {
+    /// Quality determines which track to ask for, not whether to use
+    /// the account. A complete local copy never needs a player request.
+    private func stream(for id: String, anonymous: Bool = false) async throws -> AudioStream {
         if network.isOffline {
             if let local = AudioCache.bestComplete(id) { return local }
             throw MusicError.notCached
         }
-        let wantHQ = quality == .high && Auth.shared.isSignedIn && hasPremium != false
-        if quality == .high, Auth.shared.isSignedIn, hasPremium == false {
+        let useAccount = !anonymous && Auth.shared.isSignedIn
+        let wantHQ = useAccount && quality == .high && hasPremium != false
+        if useAccount, quality == .high, hasPremium == false {
             premiumIssues[id] = noMembership
                 ? Self.noMembershipNote
                 : "前几首都没有 256k 音轨，这次打开 app 期间不再尝试"
         }
+        let standardKey = AudioStream.cacheKey(id, hq: false)
+        if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: true)) { return local }
         if wantHQ {
-            if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: true)) { return local }
             if let s = fresh(AudioStream.cacheKey(id, hq: true)) { return s }
-            do {
-                let s = try await YTMusic.premiumStream(id)
-                premiumSeen = true
-                premiumMisses = 0
-                premiumIssues[id] = nil
-                return keep(s)
-            } catch let error where error.isNetworkFailure {
-                // Not Premium's doing: the 128 kbps on disk, if there is one,
-                // and nothing said against the account.
-                if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: false)) { return local }
-                throw error
-            } catch YTMusic.PremiumError.noMembership {
-                // Asked no more until the account changes, or the app restarts.
-                noMembership = true
-                premiumFellBack(id, Self.noMembershipNote)
-            } catch YTMusic.PremiumError.noStream {
-                // Some uploads have no 256 kbps stream even for Premium:
-                // it takes a few in a row to say the account has none.
-                premiumMisses += 1
-                premiumFellBack(id, "YouTube 没给这首 256k 音轨")
-            } catch YTMusic.PremiumError.signedOut {
-                premiumFellBack(id, "YouTube 没把播放请求当成已登录，请重新登录试试")
-            } catch {
-                // The player's script changed, or the network: 128 kbps for this one.
-                premiumFellBack(id, "取 256k 时出错：\(error.localizedDescription)")
-            }
-        } else if let local = AudioCache.bestComplete(id) {
-            return local
+        } else {
+            if let local = AudioCache.complete(standardKey) { return local }
+            if let s = fresh(standardKey), !anonymous || !s.fromAccount { return s }
         }
-        if let local = AudioCache.complete(AudioStream.cacheKey(id, hq: false)) { return local }
-        if let s = fresh(AudioStream.cacheKey(id, hq: false)) { return s }
-        return keep(try await YTMusic.stream(id))
+
+        if useAccount {
+            do {
+                var (stream, issue) = try await YTMusic.accountStream(id, high: wantHQ)
+                try Task.checkCancellation()
+                if stream.hq {
+                    premiumSeen = true
+                    premiumMisses = 0
+                    premiumIssues[id] = nil
+                } else if let issue {
+                    recordPremiumFailure(issue, for: id)
+                    if let local = AudioCache.complete(standardKey) { return local }
+                }
+                stream.fromAccount = true
+                return keep(stream)
+            } catch {
+                guard !error.isCancellation, !Task.isCancelled else { throw error }
+                if wantHQ, !error.isNetworkFailure { recordPremiumFailure(error, for: id) }
+                if let local = AudioCache.complete(standardKey) { return local }
+                if network.isOffline { throw error }
+                if case .captive? = error as? MusicError { throw error }
+                if let s = fresh(standardKey) { return s }
+                #if DEBUG
+                print("[stream] account failed, trying anonymous: \(type(of: error))")
+                #endif
+            }
+        }
+        try Task.checkCancellation()
+        let stream = try await YTMusic.anonymousStream(id)
+        #if DEBUG
+        print("[stream] anonymous itag=140")
+        #endif
+        return keep(stream)
+    }
+
+    private func recordPremiumFailure(_ error: Error, for id: String) {
+        switch error {
+        case YTMusic.PremiumError.noMembership:
+            noMembership = true
+            premiumFellBack(id, Self.noMembershipNote)
+        case YTMusic.PremiumError.noStream:
+            premiumMisses += 1
+            premiumFellBack(id, "YouTube 没给这首 256k 音轨")
+        case YTMusic.PremiumError.signedOut:
+            premiumFellBack(id, "YouTube 没把播放请求当成已登录，请重新登录试试")
+        default:
+            premiumFellBack(id, "取 256k 时出错：\(error.localizedDescription)")
+        }
     }
 
     static let noMembershipNote = "这个账号没有 YouTube Music 的 Premium 权益（Premium Lite 不含），只有 128k"
@@ -749,6 +817,8 @@ final class Player {
                 radioToken = batch.token
                 channelPlaylists = batch.playlists
                 stationEnded = batch.ended
+                // A station's more songs, as played from it; autoplay's not.
+                if let s = station.source, s == source { sourceIDs.formUnion(batch.tracks.map(\.id)) }
                 added += merge(batch.tracks)
             }
             radioTask = nil
@@ -899,13 +969,18 @@ final class Player {
     /// Offline, a song stalled for want of the network is passed; back
     /// online, the downloads go on, and the next song is fetched ahead.
     private func networkChanged() {
+        WidgetPublisher.shared.playerChanged()
         if network.isOffline {
+            cacheIndex.pauseGenreLookup()
             if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { skipIfStalledOffline() }
         } else {
             stallTask?.cancel()
             AudioDownload.resumeAll()
             if player.currentItem != nil { prefetchNext() }
-            Task { await cacheIndex.describeUntitled() }
+            Task {
+                await cacheIndex.describeUntitled()
+                cacheIndex.identifyGenres()
+            }
         }
     }
 
@@ -966,6 +1041,7 @@ final class Player {
     }
 
     private func updateNowPlaying() {
+        WidgetPublisher.shared.playerChanged()
         guard let track = current else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
@@ -1015,7 +1091,8 @@ final class Player {
         return Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    @ObservationIgnored private var debugQuiet = false
+    /// From the defaults too: launched by the widget, the app has no arguments.
+    @ObservationIgnored private var debugQuiet = UserDefaults.standard.bool(forKey: "debugQuiet")
 
     /// Near silent rather than muted: a muted HLS item's clock stands still.
     func debugMute() {
@@ -1031,6 +1108,9 @@ final class Player {
         var index: Int
         var position: TimeInterval
         var repeatMode: RepeatMode
+        /// Where the queue came from, and which of its songs: none before.
+        var source: PlaySource?
+        var sourceIDs: [String]?
     }
 
     private static var snapshotURL: URL {
@@ -1039,7 +1119,13 @@ final class Player {
 
     /// Keeps the queue and where it was, to go on from after a relaunch.
     func persist() {
-        let snap = Snapshot(queue: queue, index: index, position: position, repeatMode: repeatMode)
+        WidgetPublisher.shared.playerChanged()
+        #if DEBUG
+        // A playback probe may replace the queue many times in a single run.
+        if UserDefaults.standard.string(forKey: "scene")?.hasPrefix("playtest:") == true { return }
+        #endif
+        let snap = Snapshot(queue: queue, index: index, position: position, repeatMode: repeatMode,
+                            source: source, sourceIDs: source == nil ? nil : Array(sourceIDs))
         let url = Self.snapshotURL
         Task.detached(priority: .background) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -1056,6 +1142,8 @@ final class Player {
         index = snap.index
         position = snap.position
         repeatMode = snap.repeatMode
+        source = snap.source
+        sourceIDs = Set(snap.sourceIDs ?? [])
         duration = current?.duration ?? 0
         updateNowPlaying()
     }

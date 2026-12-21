@@ -23,20 +23,23 @@
 - 正在播放：封面、歌词（LRCLib 的滚动歌词，没有时用 YouTube Music 的歌词）、播放队列
 - 登录 YouTube 账号后同步喜欢的歌曲、歌单、播放记录和关注的歌手，可以新建歌单、把歌加进歌单
 - 128 kbps AAC；Premium 账号可用 256 kbps
-- 边下边播，听过的歌缓存在本地
+- 边下边播，听过的歌缓存在本地，可按曲风、歌手、专辑或播放来源浏览。长按歌曲可以修改曲风或恢复自动识别
 - 音量均衡（按 YouTube 测得的响度）
 - 后台播放、锁屏和控制中心的播放控制，重新打开时接着上次的队列和位置
+- 桌面小组件：不打开 App 就能播放、暂停和切歌，有小、中、大三种尺寸，大号的还能从接下来的几首里点一首播放
 
 ## 构建
 
 最低 iOS 26.1。用 Xcode 打开 `YTBMusic.xcodeproj` 运行即可。
 
-工程由 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 从 `project.yml` 生成，改了 `project.yml` 后运行 `xcodegen generate`。在自己的设备上运行前，把 `project.yml` 里的 `DEVELOPMENT_TEAM` 和 `bundleIdPrefix` 换成你自己的。
+工程由 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 从 `project.yml` 生成，改了 `project.yml` 后运行 `xcodegen generate`。在自己的设备上运行前，把 `project.yml` 里的 `DEVELOPMENT_TEAM` 和 `bundleIdPrefix` 换成你自己的。小组件和 App 通过 App Group 共享数据，它的标识 `group.wenren.YTBMusic` 也要换，在 `project.yml` 和 `Shared/WidgetState.swift` 里。
 
 ## 工作方式
 
+- 已缓存歌曲优先采用 YouTube 流派频道的明确标签。缺少标签时，联网后分批用歌名和歌手名查询 [iTunes Search API](https://performance-partners.apple.com/search-api)，不会上传音频或 YouTube 账号信息。识别结果和手动修改保存在本地，暂时无法匹配的歌曲放到「其他」
 - 浏览和搜索走 InnerTube（music.youtube.com 的 `WEB_REMIX` 客户端）
-- Premium 的 256 kbps 音轨地址经 YouTube 播放器脚本加扰，由 [yt-dlp/ejs](https://github.com/yt-dlp/ejs) 在系统的 JavaScriptCore 里解出，解不出时退回 128 kbps
+- 登录后，128 和 256 kbps 都优先通过账号获取播放地址，由 [yt-dlp/ejs](https://github.com/yt-dlp/ejs) 在系统的 JavaScriptCore 里解出加扰地址。没有 256 kbps 音轨时，优先使用同一响应中的 128 kbps
+- 未登录或账号取流失败时，使用匿名通道播放 128 kbps。播放接口拒绝访客标识时，自动刷新并重试一次
 - 音频由 AVPlayer 播放：还没下完的歌经 App 内的本地 HLS 服务边下边播，下完的直接从磁盘播
 - 登录在 App 内的 WebView 里打开 Google 登录页，拿到 cookie 后存进钥匙串
 

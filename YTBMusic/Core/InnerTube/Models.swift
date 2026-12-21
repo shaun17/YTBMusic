@@ -229,6 +229,8 @@ struct AudioStream: Sendable {
     var size: Int64? = nil
     /// Premium's AAC at 256 kbps, rather than anyone's at 128.
     var hq = false
+    /// Only for live URLs: a failed account URL can retry anonymously.
+    var fromAccount = false
     /// What it is kept on disk by: the video ID, marked for 256 kbps.
     var key = ""
 

@@ -21,6 +21,7 @@ targets:
       - path: Shared
     dependencies:
       - target: YTBMusicWatch
+      - target: YTBMusicWidget
     scheme:
       testTargets:
         - YTBMusicTests
@@ -40,6 +41,38 @@ targets:
       path: YTBMusic/Info.plist
       properties:
         UIBackgroundModes: [audio]
+    entitlements:
+      path: YTBMusic/YTBMusic.entitlements
+      properties:
+        com.apple.security.application-groups: [group.wenren.YTBMusic]
+  # The player on the home screen: told what plays through the app group.
+  YTBMusicWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: YTBMusicWidget
+      - path: Shared
+        includes: ["Widget*"]
+    dependencies:
+      - sdk: SwiftUI.framework
+      - sdk: WidgetKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: wenren.YTBMusic.widget
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "YTB Music"
+        # The intents' app side is left out of it.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
+    info:
+      path: YTBMusicWidget/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: YTBMusicWidget/YTBMusicWidget.entitlements
+      properties:
+        com.apple.security.application-groups: [group.wenren.YTBMusic]
   # A remote for the phone's player: what plays, and albums to play.
   YTBMusicWatch:
     type: application
@@ -47,6 +80,7 @@ targets:
     sources:
       - path: YTBMusicWatch
       - path: Shared
+        includes: ["Watch*"]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: wenren.YTBMusic.watchkitapp

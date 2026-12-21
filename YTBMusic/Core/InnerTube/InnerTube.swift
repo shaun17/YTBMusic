@@ -1,8 +1,7 @@
 import Foundation
 
-/// InnerTube, the API music.youtube.com calls. The catalogue goes through
-/// its web client (WEB_REMIX); a song's streams through the visionOS
-/// client, whose formats come as plain URLs that need no deciphering.
+/// The catalogue and signed playback use WEB_REMIX. Anonymous playback
+/// uses the visionOS client, which supplies plain stream URLs.
 enum InnerTube {
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
@@ -100,6 +99,7 @@ enum InnerTube {
         guard !AppNetwork.isOfflineNow else { throw MusicError.offline }
         var lastError: Error = MusicError.empty
         for _ in 0..<2 {
+            try Task.checkCancellation()
             let vd = await Visitor.shared.data()
             let (context, headers) = client(vd)
             var payload = body
@@ -115,7 +115,18 @@ enum InnerTube {
             let data: Data
             let response: URLResponse
             do {
+                #if DEBUG
+                if DebugFaults.failsRequest() { throw URLError(.timedOut) }
+                if url.lastPathComponent == "player", let (code, reason) = DebugFaults.playerFailure(signed: signed) {
+                    print("[stream] simulated HTTP \(code) \(reason)")
+                    response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!
+                    data = try JSONSerialization.data(withJSONObject: ["error": ["status": reason]])
+                } else {
+                    (data, response) = try await session.data(for: request)
+                }
+                #else
                 (data, response) = try await session.data(for: request)
+                #endif
             } catch {
                 AppNetwork.report(error)
                 throw error
@@ -135,7 +146,14 @@ enum InnerTube {
             // Not what the API answers: a captive Wi-Fi, or YouTube changed.
             if status == 200 { AppNetwork.check() }
             lastError = MusicError.http(status, json?["error", "message"].string)
-            guard status == 401 || status == 403, let vd else { break }
+            // The player can refuse a visitor the catalogue still accepts.
+            // Don't replay unrelated 400s, particularly library mutations.
+            let refused = status == 401 || status == 403
+                || (url.lastPathComponent == "player" && status == 400 && json?["error", "status"].string == "FAILED_PRECONDITION")
+            guard refused, let vd else { break }
+            #if DEBUG
+            print("[stream] \(url.lastPathComponent) HTTP \(status), dropping visitor")
+            #endif
             await Visitor.shared.drop(vd)
         }
         throw lastError
@@ -184,11 +202,15 @@ actor Visitor {
         if data == nil || data == value {
             value = nil
             fetchedAt = nil
+            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.removeObject(forKey: keyAt)
         }
     }
 
     private static func fetch() async -> String? {
-        guard let (data, response) = try? await InnerTube.session.data(from: URL(string: "https://www.youtube.com/sw.js_data")!),
+        let request = URLRequest(url: URL(string: "https://www.youtube.com/sw.js_data")!,
+                                 cachePolicy: .reloadIgnoringLocalCacheData)
+        guard let (data, response) = try? await InnerTube.session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let body = String(data: data, encoding: .utf8)
         else { return nil }

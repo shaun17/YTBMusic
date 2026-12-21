@@ -7,7 +7,8 @@ final class HomeModel {
     /// The songs the page leads with: the feed's first shelf of songs, or
     /// the top chart's when it has none.
     private(set) var quickPicks: [Track] = []
-    private(set) var charts: [PlaylistItem] = []
+    /// The charts of each country chosen in Settings, in its order.
+    private(set) var charts: [CountryCharts] = []
     /// The moods and the genres, to play as channels.
     private(set) var channelGroups: [ChannelGroup] = []
     /// A cover for each channel, by its ID, as they come.
@@ -36,7 +37,7 @@ final class HomeModel {
         let picked = await feed
         await charts
         await channels
-        guard !picked, let top = self.charts.first,
+        guard !picked, let top = self.charts.first?.charts.first,
               let page = try? await YTMusic.playlist(top.id) else { return }
         quickPicks = Array(page.tracks.filter { !$0.unplayable }.prefix(20))
     }
@@ -76,9 +77,25 @@ final class HomeModel {
         shownCovers = []
     }
 
-    private func loadCharts() async {
-        guard let fresh = try? await YTMusic.charts() else { return }
-        charts = fresh
+    /// Each chosen country's charts, fetched together. Those that fail
+    /// are left out; when all do, what was shown stays.
+    /// Called again as the choice changes.
+    func loadCharts() async {
+        let countries = YTMusic.chartCountries
+        let fetched = await withTaskGroup(of: (Int, [PlaylistItem]?).self) { group in
+            for (i, country) in countries.enumerated() {
+                group.addTask { (i, try? await YTMusic.charts(in: country)) }
+            }
+            var all = [[PlaylistItem]?](repeating: nil, count: countries.count)
+            for await (i, charts) in group { all[i] = charts }
+            return all
+        }
+        // Chosen again meanwhile: the later fetch shows its own.
+        guard countries == YTMusic.chartCountries else { return }
+        let fresh = zip(countries, fetched).compactMap { country, charts in
+            charts.map { CountryCharts(country: country, charts: $0) }
+        }
+        if !fresh.isEmpty { charts = fresh }
     }
 
     /// A channel's cover, chosen once its card shows: the first of its
@@ -121,9 +138,17 @@ final class HomeModel {
     }
 }
 
+/// One country's charts, as Home shows them in a row.
+struct CountryCharts: Identifiable {
+    let country: String
+    let charts: [PlaylistItem]
+    var id: String { country }
+}
+
 struct HomeView: View {
     @State private var model = HomeModel()
     @Environment(Router.self) private var router
+    @AppStorage(Regions.chartsKey) private var chartCountries = ""
 
     var body: some View {
         @Bindable var router = router
@@ -136,8 +161,10 @@ struct HomeView: View {
                     if let moods = model.channelGroups.first {
                         StationsShelf(title: "心情电台", channels: moods.channels, model: model)
                     }
-                    if !model.charts.isEmpty {
-                        ShelfView(shelf: Shelf(id: "charts", title: "排行榜", items: model.charts.map(MusicItem.playlist), style: .cards))
+                    ForEach(model.charts) { country in
+                        // Named by country once there are more than one.
+                        let title = model.charts.count > 1 ? Regions.name(country.country) + "排行榜" : "排行榜"
+                        ShelfView(shelf: Shelf(id: "charts-" + country.country, title: title, items: country.charts.map(MusicItem.playlist), style: .cards))
                     }
                     ForEach(model.channelGroups.dropFirst()) { group in
                         StationsShelf(title: group.title == "流派" ? "流派电台" : group.title, channels: group.channels, model: model)
@@ -170,6 +197,9 @@ struct HomeView: View {
         .task { await model.loadIfNeeded() }
         .onReceive(NotificationCenter.default.publisher(for: .catalogChanged)) { _ in
             Task { await model.reload() }
+        }
+        .onChange(of: chartCountries) {
+            Task { await model.loadCharts() }
         }
     }
 }

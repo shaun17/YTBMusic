@@ -13,6 +13,8 @@ extension AudioCache {
         var track: Track?
         /// Kept out of the trimming, for "keep offline": none yet.
         var pinned: Bool?
+        /// Where it was played from, the latest first: none before.
+        var sources: [PlaySource]?
 
         var isComplete: Bool { !chunks.isEmpty && !chunks.contains(false) }
     }

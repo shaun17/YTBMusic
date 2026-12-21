@@ -5,8 +5,9 @@ import UIKit
 /// Takes the app to a scene named at launch, to look at it without
 /// tapping there: `-scene play:<videoId>`, `lyrics:<videoId>`,
 /// `queue:<videoId>`, `search:<query>`, `artist:<id>`, `album:<id>`,
-/// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`, `tab:settings`,
-/// `login:google`, `offline:<videoId>`.
+/// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`,
+/// `tab:settings`, `charts:US,JP`, `login:google`, `offline:<videoId>`,
+/// `playtest:<country>`, `skiptest:<country>`, `sources:<country>`.
 /// Playback is muted.
 @MainActor
 enum DebugScene {
@@ -88,6 +89,131 @@ enum DebugScene {
             Task {
                 let groups = (try? await YTMusic.channelGroups()) ?? []
                 if let c = groups.flatMap(\.channels).first(where: { $0.title == value }) { player.startChannel(c) }
+            }
+        case "playtest":
+            // `playtest:<country>`: the songs of its first chart not cached,
+            // played one by one: which are heard, and how the network was
+            // judged when one was not.
+            Task {
+                let network = AppNetwork.shared
+                let index = AudioCacheIndex.shared
+                while !index.isLoaded { try? await Task.sleep(for: .milliseconds(200)) }
+                let candidates: [Track]
+                if value == "queue" {
+                    candidates = Array(player.queue.dropFirst(player.index)) + player.queue.prefix(player.index)
+                } else {
+                    guard let chart = try? await YTMusic.charts(in: value).first,
+                          let page = try? await YTMusic.playlist(chart.id) else { print("[playtest] no chart"); return }
+                    candidates = page.tracks
+                }
+                let count = UserDefaults.standard.integer(forKey: "playCount")
+                let tracks = candidates.filter { !$0.unplayable && !index.isCached($0.id) }.prefix(count > 0 ? count : 12)
+                print("[playtest] signed=\(Auth.shared.isSignedIn) quality=\(player.quality.rawValue) uncached=\(tracks.count)")
+                var heard = 0
+                for t in tracks {
+                    player.errorMessage = nil
+                    let start = Date.now
+                    player.play([t])
+                    var result = "timeout"
+                    while Date.now.timeIntervalSince(start) < 20 {
+                        if player.current?.id == t.id, player.position > 0.5 { result = "ok"; heard += 1; break }
+                        if let e = player.errorMessage { result = "error: \(e)"; break }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    let ms = Int(Date.now.timeIntervalSince(start) * 1000)
+                    print("[playtest] \(t.id) \(result) \(ms)ms canPlay=\(player.canPlay(t)) offline=\(network.isOffline) system=\(network.systemOnline) unreachable=\(network.unreachable) manual=\(network.manualOffline) \(t.title)")
+                }
+                player.pause()
+                print("[playtest] done \(heard)/\(tracks.count) heard")
+            }
+        case "skiptest":
+            // `skiptest:<country>`: its first chart's songs not cached, as a
+            // queue started in a bad moment on a good network (a request
+            // timing out, the probe after it failing): none should be
+            // passed over. With `-probesLost 2`, a network that goes
+            // nowhere: it should be found so.
+            Task {
+                let network = AppNetwork.shared
+                let index = AudioCacheIndex.shared
+                while !index.isLoaded { try? await Task.sleep(for: .milliseconds(200)) }
+                guard let chart = try? await YTMusic.charts(in: value).first,
+                      let page = try? await YTMusic.playlist(chart.id) else { print("[skiptest] no chart"); return }
+                let tracks = Array(page.tracks.filter { !$0.unplayable && !index.isCached($0.id) }.prefix(12))
+                // Chosen while another plays, as a listener does.
+                if let playing = index.tracks.first {
+                    player.play([playing])
+                    for _ in 0..<40 where player.position < 0.5 { try? await Task.sleep(for: .milliseconds(250)) }
+                }
+                let lost = args.firstIndex(of: "-probesLost").flatMap { j in j + 1 < args.count ? Int(args[j + 1]) : nil } ?? 1
+                DebugFaults.arm(requests: 1, probes: lost)
+                player.play(tracks)
+                var notes: [String] = []
+                var foundGone = false
+                let start = Date.now
+                while Date.now.timeIntervalSince(start) < 20 {
+                    if let e = player.errorMessage, notes.last != e { notes.append(e) }
+                    if network.unreachable { foundGone = true }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                let verdict = lost < 2
+                    ? (player.index == 0 && player.position > 0.5 && !foundGone ? "GREEN" : "RED")
+                    : (foundGone ? "GREEN" : "RED")
+                print("[skiptest] \(verdict) probesLost=\(lost) foundGone=\(foundGone) passed over \(player.index) of \(tracks.count), at \(player.current?.title ?? "-") \(Int(player.position))s playing=\(player.isPlaying) offline=\(network.isOffline) unreachable=\(network.unreachable) notes=\(notes)")
+            }
+        case "sources":
+            // `sources:<country>`: two songs of its first chart, played as
+            // that playlist, then two of the J-pop channel; once cached, the
+            // cached page by what they were played from.
+            Task {
+                let index = AudioCacheIndex.shared
+                while !index.isLoaded { try? await Task.sleep(for: .milliseconds(200)) }
+                var played: [String] = []
+                @MainActor func playTwo() async {
+                    for _ in 0..<2 {
+                        for _ in 0..<60 where player.position < 3 { try? await Task.sleep(for: .milliseconds(250)) }
+                        if let id = player.current?.id { played.append(id) }
+                        print("[sources] played \(player.current?.title ?? "-") from \(player.playingSource?.title ?? "nothing")")
+                        player.next()
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                }
+                if let chart = try? await YTMusic.charts(in: value).first, let page = try? await YTMusic.playlist(chart.id) {
+                    player.play(page.tracks, from: PlaySource(kind: .playlist, ref: chart.id, title: chart.title))
+                    await playTwo()
+                }
+                let channels = (try? await YTMusic.channelGroups())?.flatMap(\.channels) ?? []
+                if let jpop = channels.first(where: { $0.title == "日本流行音乐" }) {
+                    player.startChannel(jpop)
+                    while player.playingSource?.kind != .channel { try? await Task.sleep(for: .milliseconds(250)) }
+                    await playTwo()
+                }
+                player.pause()
+                // Each fetched to its end meanwhile, listed as it is.
+                let waited = Date.now
+                while Date.now.timeIntervalSince(waited) < 120, !played.allSatisfy(index.isCached) {
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                print("[sources] cached \(played.count(where: index.isCached))/\(played.count) after \(Int(Date.now.timeIntervalSince(waited)))s")
+                let categories = index.categories
+                for g in categories.groups {
+                    print("[sources] \(g.kind.heading): \(g.sources.map { "\($0.source.title) \($0.count)" })")
+                }
+                print("[sources] unsorted \(categories.tracks(from: nil).count)")
+                UserDefaults.standard.set(CachedSongsView.Mode.origins.rawValue, forKey: "cachedSongsMode")
+                router.tab = .library
+                router.libraryPath.append(LibraryRoute.cached)
+                print("[sources] done")
+            }
+        case "charts":
+            // `charts:<codes>`: Home's charts for countries joined by
+            // commas, as if chosen in Settings, and what each brings.
+            UserDefaults.standard.set(value, forKey: Regions.chartsKey)
+            router.showsSettings = true
+            Task {
+                for country in YTMusic.chartCountries {
+                    let titles = (try? await YTMusic.charts(in: country))?.map(\.title) ?? []
+                    print("[charts] \(country) \(Regions.name(country)): \(titles.count) \(titles.prefix(3))")
+                }
             }
         case "login":
             router.tab = .library
