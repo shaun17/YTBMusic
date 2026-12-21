@@ -49,6 +49,10 @@ struct RootView: View {
                 SearchView()
             }
         }
+        // Tapped, the widget opens the app on what it shows.
+        .onOpenURL { url in
+            if url == WidgetState.playerURL, player.current != nil { router.showsPlayer = true }
+        }
         .task { await Session.shared.restore() }
         .task { await AudioCacheIndex.shared.load() }
         #if DEBUG

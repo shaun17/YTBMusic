@@ -26,12 +26,13 @@
 - 边下边播，听过的歌缓存在本地，可按曲风、歌手、专辑或播放来源浏览。长按歌曲可以修改曲风或恢复自动识别
 - 音量均衡（按 YouTube 测得的响度）
 - 后台播放、锁屏和控制中心的播放控制，重新打开时接着上次的队列和位置
+- 桌面小组件：不打开 App 就能播放、暂停和切歌，有小、中、大三种尺寸，大号的还能从接下来的几首里点一首播放
 
 ## 构建
 
 最低 iOS 26.1。用 Xcode 打开 `YTBMusic.xcodeproj` 运行即可。
 
-工程由 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 从 `project.yml` 生成，改了 `project.yml` 后运行 `xcodegen generate`。在自己的设备上运行前，把 `project.yml` 里的 `DEVELOPMENT_TEAM` 和 `bundleIdPrefix` 换成你自己的。
+工程由 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 从 `project.yml` 生成，改了 `project.yml` 后运行 `xcodegen generate`。在自己的设备上运行前，把 `project.yml` 里的 `DEVELOPMENT_TEAM` 和 `bundleIdPrefix` 换成你自己的。小组件和 App 通过 App Group 共享数据，它的标识 `group.wenren.YTBMusic` 也要换，在 `project.yml` 和 `Shared/WidgetState.swift` 里。
 
 ## 工作方式
 

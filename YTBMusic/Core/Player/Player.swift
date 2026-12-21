@@ -250,6 +250,8 @@ final class Player {
         }
         setUpRemoteCommands()
         restore()
+        // Even with nothing restored: the widget may still show a song.
+        WidgetPublisher.shared.playerChanged()
     }
 
     // MARK: Queue
@@ -967,6 +969,7 @@ final class Player {
     /// Offline, a song stalled for want of the network is passed; back
     /// online, the downloads go on, and the next song is fetched ahead.
     private func networkChanged() {
+        WidgetPublisher.shared.playerChanged()
         if network.isOffline {
             cacheIndex.pauseGenreLookup()
             if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { skipIfStalledOffline() }
@@ -1038,6 +1041,7 @@ final class Player {
     }
 
     private func updateNowPlaying() {
+        WidgetPublisher.shared.playerChanged()
         guard let track = current else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
@@ -1087,7 +1091,8 @@ final class Player {
         return Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    @ObservationIgnored private var debugQuiet = false
+    /// From the defaults too: launched by the widget, the app has no arguments.
+    @ObservationIgnored private var debugQuiet = UserDefaults.standard.bool(forKey: "debugQuiet")
 
     /// Near silent rather than muted: a muted HLS item's clock stands still.
     func debugMute() {
@@ -1114,6 +1119,7 @@ final class Player {
 
     /// Keeps the queue and where it was, to go on from after a relaunch.
     func persist() {
+        WidgetPublisher.shared.playerChanged()
         #if DEBUG
         // A playback probe may replace the queue many times in a single run.
         if UserDefaults.standard.string(forKey: "scene")?.hasPrefix("playtest:") == true { return }
