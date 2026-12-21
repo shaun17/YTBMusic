@@ -34,6 +34,8 @@ final class AudioDownload: @unchecked Sendable {
     private var pinned: Bool?
     private var sources: [PlaySource] = []
     private var inFlight: Set<Int> = []
+    /// Up by one as the file starts over: what was asked for before is dropped.
+    private var generation = 0
     private var retries: [Int: Int] = [:]
     /// Seconds waited after the network failed, before asking again: up to 8.
     private var backoff: TimeInterval = 0
@@ -130,7 +132,12 @@ final class AudioDownload: @unchecked Sendable {
             resumeAt = nil
             gain = stream.gain
             duration = stream.duration
-            if size == 0, let s = stream.size, s > 0 { open(size: s) }
+            if let s = stream.size, s > 0, s != size, !isComplete {
+                // Another size is another encoding: its bytes don't go on
+                // from those that came.
+                if size > 0 { startOver() }
+                open(size: s)
+            }
             serveWaiters()
             pump()
         }
@@ -279,9 +286,13 @@ final class AudioDownload: @unchecked Sendable {
         var req = URLRequest(url: base)
         req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         inFlight.insert(c)
+        let asked = generation
         let task = Self.session.dataTask(with: req) { [weak self] data, resp, err in
             guard let self else { return }
-            self.queue.async { self.finished(c, start: start, length: end - start + 1, data, resp as? HTTPURLResponse, err) }
+            self.queue.async {
+                guard asked == self.generation else { return }
+                self.finished(c, start: start, length: end - start + 1, data, resp as? HTTPURLResponse, err)
+            }
         }
         task.priority = c == cursor ? URLSessionTask.highPriority : URLSessionTask.defaultPriority
         task.resume()
@@ -295,18 +306,21 @@ final class AudioDownload: @unchecked Sendable {
         let foreign = resp?.url.map { $0.site != url?.site } ?? false
         if let data, status == 206, Int64(data.count) == length, !foreign {
             if directURL == nil, let final = resp?.url, final.host != url?.host { directURL = final }
-            write(data, at: start)
-            have[c] = true
-            retries[c] = nil
-            backoff = 0
-            saveMeta()
-            if isComplete { completed() }
+            // Not written (the disk full, say), it didn't come: `error` is set.
+            if write(data, at: start) {
+                have[c] = true
+                retries[c] = nil
+                backoff = 0
+                saveMeta()
+                if isComplete { completed() }
+            }
         } else if let data, status == 200, Int64(data.count) == size, !foreign {
             // The whole of it, the range ignored.
-            write(data, at: 0)
-            have = Array(repeating: true, count: have.count)
-            saveMeta()
-            completed()
+            if write(data, at: 0) {
+                have = Array(repeating: true, count: have.count)
+                saveMeta()
+                completed()
+            }
         } else if foreign || err?.isNetworkFailure == true {
             // The network, not the song: asked again in a while, or once the
             // network is back, the tries not counted.
@@ -343,6 +357,7 @@ final class AudioDownload: @unchecked Sendable {
         let fileURL = AudioCache.fileURL(id)
         let count = Int((size + Self.chunkSize - 1) / Self.chunkSize)
         var kept = Array(repeating: false, count: count)
+        var isNew = false
         if let meta = AudioCache.readMeta(id),
            meta.size == size, meta.chunks.count == count,
            FileManager.default.fileExists(atPath: fileURL.path) {
@@ -351,6 +366,7 @@ final class AudioDownload: @unchecked Sendable {
             pinned = meta.pinned
             sources = meta.sources ?? []
         } else {
+            isNew = true
             FileManager.default.createFile(atPath: fileURL.path, contents: nil)
         }
         guard let handle = try? FileHandle(forUpdating: fileURL) else {
@@ -362,16 +378,36 @@ final class AudioDownload: @unchecked Sendable {
         self.size = size
         have = kept
         announced = isComplete
+        // What was noted of another file doesn't hold for this one.
+        if isNew { saveMeta() }
         AudioCache.touch(id)
     }
 
-    private func write(_ data: Data, at offset: Int64) {
+    /// Whether the bytes are in the file: `error` says why not.
+    private func write(_ data: Data, at offset: Int64) -> Bool {
+        guard let file else { return false }
         do {
-            try file?.seek(toOffset: UInt64(offset))
-            try file?.write(contentsOf: data)
+            try file.seek(toOffset: UInt64(offset))
+            try file.write(contentsOf: data)
+            return true
         } catch {
             self.error = error
+            return false
         }
+    }
+
+    /// Lets go of what came, for a stream it doesn't belong to: the reads
+    /// waiting for it fail, and requests on their way are dropped.
+    private func startOver() {
+        generation += 1
+        inFlight = []
+        cursor = nil
+        closeFile()
+        size = 0
+        have = []
+        let waiting = waiters
+        waiters = []
+        for w in waiting { w.done(nil) }
     }
 
     private func saveMeta() {
