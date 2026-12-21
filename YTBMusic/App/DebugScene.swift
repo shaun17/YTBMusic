@@ -1,4 +1,5 @@
 #if DEBUG
+import AVFoundation
 import Foundation
 import UIKit
 
@@ -7,10 +8,188 @@ import UIKit
 /// `queue:<videoId>`, `search:<query>`, `artist:<id>`, `album:<id>`,
 /// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`,
 /// `tab:settings`, `charts:US,JP`, `login:google`, `offline:<videoId>`,
-/// `playtest:<country>`, `skiptest:<country>`, `sources:<country>`.
+/// `playtest:<country>`, `skiptest:<country>`, `sources:<country>`,
+/// `interrupttest:<videoId>`, `deadtest:<country>`, `energytest:<seconds>`.
 /// Playback is muted.
 @MainActor
 enum DebugScene {
+    private static func interruptions(_ player: Player, _ track: Track) async {
+        func tell(_ type: AVAudioSession.InterruptionType, _ options: AVAudioSession.InterruptionOptions? = nil) {
+            var info: [String: Any] = [AVAudioSessionInterruptionTypeKey: type.rawValue]
+            if let options { info[AVAudioSessionInterruptionOptionKey] = options.rawValue }
+            NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), userInfo: info)
+        }
+        func plays(within seconds: Double) async -> Bool {
+            for _ in 0..<Int(seconds * 10) {
+                if player.isPlaying { return true }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return player.isPlaying
+        }
+        let ways: [(String, pausedBefore: Bool, stopsFirst: Bool, end: AVAudioSession.InterruptionOptions?, goesOn: Bool)] = [
+            ("ended, says to resume", false, false, .shouldResume, true),
+            ("ended, player stopped before the word came", false, true, .shouldResume, true),
+            ("ended, says nothing of resuming", false, false, [], true),
+            ("never said to have ended", false, false, nil, true),
+            ("paused by hand before", true, false, .shouldResume, false),
+        ]
+        for way in ways {
+            player.play([track])
+            for _ in 0..<100 where player.position < 0.3 { try? await Task.sleep(for: .milliseconds(100)) }
+            if way.pausedBefore { player.pause() }
+            if way.stopsFirst {
+                player.debugCutOff()
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            tell(.began)
+            player.debugCutOff()
+            try? await Task.sleep(for: .milliseconds(600))
+            let cutOff = !player.isPlaying
+            if let end = way.end { tell(.ended, end) }
+            let wentOn = await plays(within: way.goesOn && way.end == nil ? 5 : 1)
+            print("[interrupttest] \(cutOff && wentOn == way.goesOn ? "GREEN" : "RED  ") \(way.0): cut off \(cutOff), went on \(wentOn)")
+        }
+        player.pause()
+        print("[interrupttest] done")
+    }
+
+    /// A queue of songs not cached, played on after what plays them has
+    /// broken in the background: how many it passes over by itself.
+    private static func breakages(_ player: Player, _ country: String) async {
+        let args = ProcessInfo.processInfo.arguments
+        let index = AudioCacheIndex.shared
+        while !index.isLoaded { try? await Task.sleep(for: .milliseconds(200)) }
+        guard let chart = try? await YTMusic.charts(in: country).first,
+              let page = try? await YTMusic.playlist(chart.id) else { print("[deadtest] no chart"); return }
+        // Others for each way: a song played gets cached, and needs no server.
+        var fresh = page.tracks.filter { !$0.unplayable && !index.isCached($0.id) }[...]
+        func heard(within seconds: Double) async -> Bool {
+            for _ in 0..<Int(seconds * 10) {
+                if player.isPlaying, player.position > 0.5 { return true }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return false
+        }
+        /// Plays the queue from its first song, breaks it, does what a
+        /// listener does next, and sees which song is heard, if any.
+        func run(_ name: String, paused: Bool = true, plays: Bool, passes: ClosedRange<Int>, _ breaks: () async -> Void, then: (at: Double, does: () -> Void)) async {
+            let tracks = Array(fresh.prefix(9))
+            fresh = fresh.dropFirst(9)
+            player.play(tracks)
+            guard await heard(within: 15) else { print("[deadtest] RED   \(name): never started, \(tracks.count) songs"); return }
+            if paused { player.pause() }
+            await breaks()
+            then.does()
+            let asked = player.index
+            var at = [asked]
+            var note: String?
+            let start = Date.now
+            while Date.now.timeIntervalSince(start) < 14 {
+                if at.last != player.index { at.append(player.index) }
+                note = player.errorMessage ?? note
+                try? await Task.sleep(for: .milliseconds(50))
+                if player.isPlaying, player.position > (at.count == 1 ? then.at : 0) + 1 { break }
+            }
+            let ok = player.isPlaying == plays && passes.contains(player.index - asked) && (!plays || player.position > then.at)
+            print("[deadtest] \(ok ? "GREEN" : "RED  ") \(name): asked \(asked), went through \(at), playing \(player.isPlaying) at \(Int(player.position))s, note \(note ?? "-")")
+        }
+        let next = (at: 0.0, does: { player.next(); player.resume() })
+        if args.contains("-real") {
+            // Broken by the system itself: put in the background and back by
+            // whoever runs this.
+            await run("suspended for real", plays: true, passes: 0...0, {
+                print("[deadtest] ready to be suspended")
+                for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification).map({ _ in () }) { break }
+            }, then: next)
+        } else {
+            await run("server gone, next", plays: true, passes: 0...0, { LocalAudioServer.shared.debugLose() }, then: next)
+            await run("server gone, play", plays: true, passes: 0...0, { LocalAudioServer.shared.debugLose() }, then: (120, { player.seek(to: 120); player.resume() }))
+            await run("cut off by a video, server gone, back in the app", paused: false, plays: true, passes: 0...0, {
+                NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil,
+                                                userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+                player.debugCutOff()
+                LocalAudioServer.shared.debugLose()
+                try? await Task.sleep(for: .milliseconds(500))
+            }, then: (0, { player.cameBack() }))
+            await run("no song's audio comes", plays: false, passes: 0...0, { DebugFaults.refuseAudio(true) }, then: next)
+            DebugFaults.refuseAudio(false)
+            await run("network gone a second, next", plays: true, passes: 0...0, {
+                AppNetwork.shared.debugPath(false)
+                Task { try? await Task.sleep(for: .seconds(1)); AppNetwork.shared.debugPath(true) }
+            }, then: next)
+            await run("media services reset, play", plays: true, passes: 0...0, {
+                NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+            }, then: (0, { player.resume() }))
+        }
+        player.pause()
+        print("[deadtest] done")
+    }
+
+    /// What the system has on this process's account so far: CPU seconds,
+    /// GPU seconds, times it woke the CPU, joules.
+    private static func account() -> (cpu: Double, gpu: Double, wakeups: Double, joules: Double) {
+        var info = task_power_info_v2_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_power_info_v2_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_POWER_INFO_V2), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return (0, 0, 0, 0) }
+        var base = mach_timebase_info_data_t()
+        mach_timebase_info(&base)
+        let tick = Double(base.numer) / Double(base.denom) / 1e9
+        let cpu = info.cpu_energy
+        return (Double(cpu.total_user + cpu.total_system) * tick, Double(info.gpu_energy.task_gpu_utilisation) / 1e9,
+                Double(cpu.task_interrupt_wakeups), Double(info.task_energy) / 1e9)
+    }
+
+    private static func energy(_ router: Router, _ player: Player, _ seconds: Double) async {
+        var lines = ""
+        func say(_ line: String) {
+            print("[energytest] \(line)")
+            lines += line + "\n"
+            try? lines.write(to: .documentsDirectory.appending(path: "energy.log"), atomically: true, encoding: .utf8)
+        }
+        func measure(_ name: String) async {
+            try? await Task.sleep(for: .seconds(2.5))
+            let (before, start, at) = (account(), ContinuousClock.now, player.position)
+            try? await Task.sleep(for: .seconds(seconds))
+            let (after, took) = (account(), (ContinuousClock.now - start) / .seconds(1))
+            say(String(format: "%@: cpu %.1f%%, gpu %.1f%%, wakeups %.0f/s, %.0f mW, played %.1fs", name,
+                       (after.cpu - before.cpu) / took * 100, (after.gpu - before.gpu) / took * 100,
+                       (after.wakeups - before.wakeups) / took, (after.joules - before.joules) / took * 1000, player.position - at))
+        }
+        // The launch's own work, till it is over with: at least this long.
+        let start = ContinuousClock.now
+        var last = account()
+        for i in 1...6 {
+            try? await Task.sleep(for: .seconds(3))
+            let now = account()
+            say(String(format: "launch, by %.0fs: cpu %.1fs, %.0f mJ", (ContinuousClock.now - start) / .seconds(1), now.cpu, now.joules * 1000))
+            if i >= 3, now.cpu - last.cpu < 0.15 { break }
+            last = now
+        }
+        await measure("paused, home")
+        player.resume()
+        for _ in 0..<50 where player.isBuffering || player.position == 0 { try? await Task.sleep(for: .milliseconds(200)) }
+        await measure("playing, home")
+        for (name, panel) in [("cover", NowPlayingView.Panel.artwork), ("lyrics", .lyrics), ("queue", .queue)] {
+            router.playerPanel = panel
+            router.showsPlayer = true
+            await measure("playing, \(name)")
+            router.showsPlayer = false
+            try? await Task.sleep(for: .seconds(1))
+        }
+        router.showsPlayer = true
+        try? await Task.sleep(for: .seconds(1))
+        say("to the background")
+        for _ in 0..<60 where UIApplication.shared.applicationState != .background { try? await Task.sleep(for: .milliseconds(250)) }
+        await measure("playing, in the \(UIApplication.shared.applicationState == .background ? "background" : "foreground still")")
+        player.pause()
+        say("done")
+    }
+
     static func run(router: Router, player: Player) {
         let args = ProcessInfo.processInfo.arguments
         // `-snap <seconds>`: the app's own window, without whatever the
@@ -90,6 +269,21 @@ enum DebugScene {
                 let groups = (try? await YTMusic.channelGroups()) ?? []
                 if let c = groups.flatMap(\.channels).first(where: { $0.title == value }) { player.startChannel(c) }
             }
+        case "interrupttest":
+            // `interrupttest:<videoId>`: the song cut off as another app's
+            // video cuts it off, which then ends in each of the ways one
+            // does: whether the song goes on. Told by hand, since the
+            // simulator tells no app of another's sound.
+            Task { await interruptions(player, Track(id: value, title: "…")) }
+        case "energytest":
+            // `energytest:<seconds>`: what the queue costs to play, on each
+            // screen and in the background, that many seconds each.
+            Task { await energy(router, player, Double(value) ?? 6) }
+        case "deadtest":
+            // `deadtest:<country>`: songs of its first chart not cached,
+            // played on once the local server is gone or no audio comes.
+            // With `-real`, after the app was really suspended.
+            Task { await breakages(player, value) }
         case "playtest":
             // `playtest:<country>`: the songs of its first chart not cached,
             // played one by one: which are heard, and how the network was

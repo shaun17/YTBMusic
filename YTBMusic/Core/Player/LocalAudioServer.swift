@@ -27,8 +27,28 @@ final class LocalAudioServer: @unchecked Sendable {
         return URL(string: "http://127.0.0.1:\(port)/\(id)/index.m3u8")
     }
 
+    /// Whether a URL given out before is still served.
+    func serves(_ url: URL) async -> Bool {
+        guard let port = url.port else { return false }
+        return await Self.answers(port)
+    }
+
+    /// The port, listened on. An app suspended in the background loses its
+    /// sockets and may not be told: every song would then fail in turn, so
+    /// the port is tried before it is given out.
     private func ready() async -> UInt16? {
-        await withCheckedContinuation { c in
+        if let port = queue.sync(execute: { port }), await !Self.answers(Int(port)) {
+            #if DEBUG
+            Player.log("local server gone from port \(port), listening again")
+            #endif
+            queue.sync {
+                guard self.port == port else { return }
+                listener?.cancel()
+                listener = nil
+                self.port = nil
+            }
+        }
+        return await withCheckedContinuation { c in
             queue.async { [self] in
                 if let port {
                     c.resume(returning: port)
@@ -38,6 +58,15 @@ final class LocalAudioServer: @unchecked Sendable {
                 if listener == nil { start() }
             }
         }
+    }
+
+    private static func answers(_ port: Int) async -> Bool {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 1
+        config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        return (try? await session.data(from: URL(string: "http://127.0.0.1:\(port)/")!)) != nil
     }
 
     private func start() {
@@ -51,17 +80,23 @@ final class LocalAudioServer: @unchecked Sendable {
         listener = l
         l.newConnectionHandler = { [weak self] conn in
             guard let self else { return }
+            #if DEBUG
+            self.debugConnections.removeAll { $0.state == .cancelled }
+            self.debugConnections.append(conn)
+            #endif
             conn.start(queue: self.queue)
             self.receive(conn, buffer: Data())
         }
-        l.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        l.stateUpdateHandler = { [weak self, weak l] state in
+            // One given up for another says nothing of the other.
+            guard let self, let l, l === self.listener else { return }
             switch state {
             case .ready:
                 self.port = l.port?.rawValue
                 self.resumeWaiting(self.port)
-            case .failed, .cancelled:
+            case .failed, .cancelled, .waiting:
                 // Suspended too long, most often: listen again on the next ask.
+                l.cancel()
                 self.listener = nil
                 self.port = nil
                 self.resumeWaiting(nil)
@@ -71,6 +106,20 @@ final class LocalAudioServer: @unchecked Sendable {
         }
         l.start(queue: queue)
     }
+
+    #if DEBUG
+    private var debugConnections: [NWConnection] = []
+
+    /// Loses its sockets as an app suspended does, told nothing of it.
+    func debugLose() {
+        queue.sync {
+            listener?.stateUpdateHandler = nil
+            listener?.cancel()
+            for c in debugConnections { c.cancel() }
+            debugConnections = []
+        }
+    }
+    #endif
 
     private func resumeWaiting(_ port: UInt16?) {
         let w = waiting
@@ -109,6 +158,11 @@ final class LocalAudioServer: @unchecked Sendable {
         guard path.count == 2 else {
             return send(conn, status: "404 Not Found", headers: [:], body: Data(), then: next)
         }
+        #if DEBUG
+        if DebugFaults.audioRefused {
+            return send(conn, status: "503 Service Unavailable", headers: [:], body: Data(), then: next)
+        }
+        #endif
         let download = AudioDownload.shared(path[0])
         let range = lines.dropFirst().first { $0.lowercased().hasPrefix("range:") }
 

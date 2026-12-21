@@ -23,6 +23,7 @@ struct YTBMusicApp: App {
             switch phase {
             case .background: Player.shared.persist()
             case .active:
+                Player.shared.cameBack()
                 InnerTube.warmUp()
                 AppNetwork.shared.recheck()
             default: break

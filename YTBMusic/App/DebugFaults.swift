@@ -22,6 +22,12 @@ enum DebugFaults {
         }
     }
 
+    private static let refusesAudio = Mutex(false)
+
+    /// Every song's address resolves, and none of its audio comes.
+    static func refuseAudio(_ on: Bool) { refusesAudio.withLock { $0 = on } }
+    static var audioRefused: Bool { refusesAudio.withLock { $0 } }
+
     static func arm(requests: Int, probes: Int) {
         left.withLock { $0 = (requests, probes) }
     }

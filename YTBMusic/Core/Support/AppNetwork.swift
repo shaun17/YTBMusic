@@ -39,6 +39,22 @@ final class AppNetwork {
 
     var isOffline: Bool { manualOffline || !systemOnline || unreachable }
 
+    @ObservationIgnored private var offlineSince: Date?
+    /// Offline for so short a while that it may be nothing: the system says
+    /// so for a moment as the app wakes, or moves from Wi-Fi to cellular.
+    var justWentOffline: Bool {
+        !manualOffline && isOffline && offlineSince.map { Date.now.timeIntervalSince($0) < 10 } ?? false
+    }
+
+    /// Whether the network, just gone, is back in a few seconds.
+    func comesBack(within seconds: Double = 3) async -> Bool {
+        guard justWentOffline else { return !isOffline }
+        for _ in 0..<Int(seconds * 5) where isOffline && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return !isOffline
+    }
+
     /// The same, from any thread: the downloads' queues, the image loader.
     nonisolated static var isOfflineNow: Bool { mirror.withLock { $0 } }
 
@@ -92,12 +108,15 @@ final class AppNetwork {
     func verify() async -> Bool {
         if manualOffline || !systemOnline { return false }
         if let probing { return await probing.value }
-        let task = Task { await Self.confirm { await Self.probe() } }
+        // Known before anyone waiting for it goes on, by whichever call.
+        let task = Task {
+            let ok = await Self.confirm { await Self.probe() }
+            probing = nil
+            reached(ok)
+            return ok
+        }
         probing = task
-        let ok = await task.value
-        probing = nil
-        reached(ok)
-        return ok
+        return await task.value
     }
 
     /// Back in the foreground, or wherever the network may have come back:
@@ -139,6 +158,11 @@ final class AppNetwork {
         changed(wasOffline: was)
     }
 
+    #if DEBUG
+    /// As if the system said there is a path out, or none.
+    func debugPath(_ ok: Bool) { pathChanged(ok) }
+    #endif
+
     private func reached(_ ok: Bool) {
         guard !manualOffline, systemOnline else { return }
         let was = isOffline
@@ -164,6 +188,7 @@ final class AppNetwork {
         Self.mirror.withLock { $0 = now }
         if !now { notice = nil }
         if now != wasOffline {
+            offlineSince = now ? .now : nil
             NotificationCenter.default.post(name: .networkStatusChanged, object: nil)
         }
     }
