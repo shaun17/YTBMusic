@@ -39,7 +39,7 @@ final class HomeModel {
         await channels
         guard !picked, let top = self.charts.first?.charts.first,
               let page = try? await YTMusic.playlist(top.id) else { return }
-        quickPicks = Array(page.tracks.filter { !$0.unplayable }.prefix(20))
+        quickPicks = Array(HomeFilter.tracks(page.tracks).filter { !$0.unplayable }.prefix(20))
     }
 
     /// The feed's first pages; whether a shelf of songs among them went up
@@ -47,7 +47,7 @@ final class HomeModel {
     private func loadFeed() async -> Bool {
         do {
             let home = try await YTMusic.home()
-            shelves = home.shelves
+            shelves = HomeFilter.shelves(home.shelves)
             next = home.next
             page = 1
             error = nil
@@ -72,7 +72,7 @@ final class HomeModel {
 
     private func loadChannels() async {
         guard let groups = try? await YTMusic.channelGroups() else { return }
-        channelGroups = groups
+        channelGroups = HomeFilter.groups(groups)
         channelCovers = [:]
         shownCovers = []
     }
@@ -133,7 +133,7 @@ final class HomeModel {
         guard let more = try? await YTMusic.homeMore(token, page: page) else { return }
         page += 1
         let ids = Set(shelves.map(\.id))
-        shelves += more.shelves.filter { !ids.contains($0.id) }
+        shelves += HomeFilter.shelves(more.shelves).filter { !ids.contains($0.id) }
         next = more.next
     }
 }

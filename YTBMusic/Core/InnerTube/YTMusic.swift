@@ -75,7 +75,7 @@ enum YTMusic {
     /// its tile's cover and its playing both want them.
     static func channelPlaylists(_ channel: Channel) async throws -> [PlaylistItem] {
         let key = InnerTube.locale.gl + "/" + channel.id
-        if let kept = await channelMemo.playlists[key] { return kept }
+        if let kept = await channelMemo.playlists[key] { return HomeFilter.playlists(kept, of: channel) }
         let resp = try await browse("FEmusic_moods_and_genres_category", params: channel.id)
         let (tab, _) = Parse.sections(resp)
         var seen = Set<String>()
@@ -84,7 +84,7 @@ enum YTMusic {
             return p
         }
         if !playlists.isEmpty { await channelMemo.keep(playlists, for: key) }
-        return playlists
+        return HomeFilter.playlists(playlists, of: channel)
     }
 
     private actor ChannelMemo {
