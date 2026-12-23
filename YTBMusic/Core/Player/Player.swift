@@ -967,7 +967,7 @@ final class Player {
             if left.isEmpty { left = try await YTMusic.channelPlaylists(channel).shuffled() }
             guard !left.isEmpty else { return Batch(tracks: [], token: nil, playlists: [], ended: true) }
             let pick = left.removeFirst()
-            let tracks = try await YTMusic.playlist(pick.id).tracks.filter { !$0.unplayable }.shuffled()
+            let tracks = HomeFilter.tracks(try await YTMusic.playlist(pick.id).tracks, of: channel).filter { !$0.unplayable }.shuffled()
             return Batch(tracks: Array(tracks.prefix(30)), token: nil, playlists: left, ended: false)
         }
     }

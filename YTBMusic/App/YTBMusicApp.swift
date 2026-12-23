@@ -147,6 +147,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("region") private var region = Locale.current.region?.identifier ?? "US"
     @AppStorage(Regions.chartsKey) private var chartCountries = ""
+    @AppStorage(HomeFilter.key) private var hidesIndianMusic = true
     @AppStorage(AudioCache.limitKey) private var cacheLimitMB = AudioCache.defaultLimitMB
     /// Bytes the songs, covers and lyrics kept take, once counted.
     @State private var cacheUsage: Int64?
@@ -249,6 +250,14 @@ struct SettingsView: View {
                     Text("首页推荐按曲库地区来，排行榜可以同时看几个地区。歌能不能播，看的是你联网时所在的地方。")
                 }
                 .onChange(of: region) {
+                    NotificationCenter.default.post(name: .catalogChanged, object: nil)
+                }
+                Section {
+                    Toggle("首页不推荐印度音乐", isOn: $hidesIndianMusic)
+                } footer: {
+                    Text("首页的推荐、流派和心情电台里不再出现。搜索和音乐库不受影响。")
+                }
+                .onChange(of: hidesIndianMusic) {
                     NotificationCenter.default.post(name: .catalogChanged, object: nil)
                 }
                 Section {
