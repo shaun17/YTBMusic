@@ -501,6 +501,8 @@ final class Player {
             Task { @MainActor in
                 guard let self, self.seeking == id else { return }
                 self.seeking = nil
+                // Played again, it ends again.
+                self.endedItem = nil
                 self.updateNowPlaying()
             }
         }
@@ -644,12 +646,8 @@ final class Player {
         let item = AVPlayerItem(url: stream.url)
         let fromHere = stream.url.isFileURL || stream.url.host == "127.0.0.1"
         item.preferredForwardBufferDuration = 20
-        // AVFoundation takes YouTube's fragmented MP4 for twice its length
-        // and plays silence after the song: the end is set where it ends.
-        if let d = stream.duration, d > 0 {
-            // Its length counts the encoder's priming too, a little past
-            // the last sample, where AVPlayer would wait for more.
-            item.forwardPlaybackEndTime = CMTime(seconds: max(1, d - 0.3), preferredTimescale: 1000)
+        if let end = SongEnd.time(stream: stream.duration, listed: current?.duration) {
+            item.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 1000)
         }
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let failed = item.status == .failed
@@ -1005,6 +1003,14 @@ final class Player {
         guard !isScrubbing, !isLoading, seeking == nil, player.currentItem != nil else { return }
         let t = time.seconds
         if t.isFinite { position = t }
+        // Run on into the silence after the song, whatever let it.
+        if t.isFinite, SongEnd.isPast(t, duration: duration), player.timeControlStatus == .playing {
+            #if DEBUG
+            Self.log("ran past the end \(current?.id ?? "") at \(Int(t))s of \(Int(duration))s, end set at \(player.currentItem?.forwardPlaybackEndTime.seconds ?? .nan)")
+            #endif
+            itemEnded(player.currentItem)
+            return
+        }
         // Heard: whatever failed before is behind, and a failure later on
         // is another, with a retry of its own.
         if t > startedAt + 1, player.timeControlStatus == .playing {
