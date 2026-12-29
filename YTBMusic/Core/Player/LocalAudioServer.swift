@@ -38,9 +38,7 @@ final class LocalAudioServer: @unchecked Sendable {
     /// the port is tried before it is given out.
     private func ready() async -> UInt16? {
         if let port = queue.sync(execute: { port }), await !Self.answers(Int(port)) {
-            #if DEBUG
             Player.log("local server gone from port \(port), listening again")
-            #endif
             queue.sync {
                 guard self.port == port else { return }
                 listener?.cancel()
@@ -193,7 +191,7 @@ final class LocalAudioServer: @unchecked Sendable {
                 }
                 download.whenAvailable(from: from, length: Int(to - from + 1)) { [self] data in
                     guard let data else {
-                        // The download failed: the player gets an error, and asks for a new URL.
+                        // The song was given up, or starts over.
                         return send(conn, status: "503 Service Unavailable", headers: [:], body: Data(), then: next)
                     }
                     send(conn, status: "206 Partial Content", headers: [

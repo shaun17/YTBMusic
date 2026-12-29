@@ -195,8 +195,18 @@ final class Player {
     @ObservationIgnored private var interruption = Interruption()
     /// Watches for that sound to stop.
     @ObservationIgnored private var interruptionTask: Task<Void, Never>?
-    /// Skips the song that stalls offline, a few seconds on.
+    /// Leaves the song that stalls offline, half a minute on.
     @ObservationIgnored private var stallTask: Task<Void, Never>?
+    /// Finds the song playing another address, its own having stopped working.
+    @ObservationIgnored private var renewTask: Task<Void, Never>?
+    /// The addresses found for it in a row that nothing came from.
+    @ObservationIgnored private var renewals = 0
+    /// When the system's audio last broke down.
+    @ObservationIgnored private var brokeDownAt: Date?
+    /// Loads the song again once the system's audio may be back.
+    @ObservationIgnored private var recoverTask: Task<Void, Never>?
+    /// The player stopped without being asked to, and hasn't played since.
+    @ObservationIgnored private var stoppedItself = false
     /// What the song playing is kept on disk by.
     @ObservationIgnored private var currentKey: String?
     @ObservationIgnored private var timeObserver: Any?
@@ -242,6 +252,13 @@ final class Player {
             let item = note.object as? AVPlayerItem
             MainActor.assumeIsolated { self?.itemEnded(item) }
         }
+        // Said of a song that stops coming in midway: its item's status
+        // doesn't change, and the player only pauses.
+        nc.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            MainActor.assumeIsolated { self?.itemFailed(item, error) }
+        }
         nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let info = note.userInfo
             let type = (info?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
@@ -281,16 +298,22 @@ final class Player {
     /// The system's audio broke down and came back: no player made before
     /// plays anything again, whatever the song. Another takes its place.
     private func mediaServicesReset() {
-        #if DEBUG
         Self.log("media services reset, playing \(isPlaying)")
-        #endif
+        recoverTask?.cancel()
+        // One breakdown, however many times it is told or tried again.
+        if !isBrokenDown { brokeDownAt = .now }
         let hadItem = player.currentItem != nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         controlObservation = nil
         statusObservation = nil
         player = AVPlayer()
         setUpPlayer()
-        if hadItem { load(autoplay: isPlaying, startAt: position) }
+        if hadItem { load(autoplay: isPlaying, startAt: position, resuming: isUnderWay) }
+    }
+
+    /// The system's audio broke down a moment ago, and may not be back yet.
+    private var isBrokenDown: Bool {
+        brokeDownAt.map { Date.now.timeIntervalSince($0) < Patience.total } ?? false
     }
 
     // MARK: Queue
@@ -457,12 +480,13 @@ final class Player {
         guard let item = player.currentItem, let url = (item.asset as? AVURLAsset)?.url, url.host == "127.0.0.1" else { return }
         Task {
             guard await !LocalAudioServer.shared.serves(url), item === player.currentItem else { return }
-            load(autoplay: isPlaying, startAt: position)
+            load(autoplay: isPlaying, startAt: position, resuming: isUnderWay)
         }
     }
 
     func pause() {
         settleInterruption()
+        stoppedItself = false
         isPlaying = false
         player.pause()
         updateNowPlaying()
@@ -470,6 +494,7 @@ final class Player {
     }
 
     func next() {
+        Self.log("next asked for")
         failures.over()
         advance(auto: false)
     }
@@ -479,6 +504,7 @@ final class Player {
             seek(to: 0)
             return
         }
+        Self.log("previous asked for")
         failures.over()
         index = i
         load(autoplay: true)
@@ -559,12 +585,17 @@ final class Player {
 
     // MARK: Loading
 
-    private func load(autoplay: Bool, startAt: TimeInterval = 0, anonymous: Bool = false) {
+    /// Loads the queue's current song, from startAt; `resuming`, to go on
+    /// with it where it broke off, which offline is worth a longer wait.
+    private func load(autoplay: Bool, startAt: TimeInterval = 0, anonymous: Bool = false, resuming: Bool = false) {
         #if DEBUG
         loadStarted = .now
         #endif
         loadTask?.cancel()
         stallTask?.cancel()
+        renewTask?.cancel()
+        renewals = 0
+        stoppedItself = false
         advancesOnRadio = false
         currentKey = nil
         guard let track = current else {
@@ -594,13 +625,7 @@ final class Player {
 
         loadTask = Task {
             do {
-                var stream: AudioStream
-                do {
-                    stream = try await self.stream(for: track.id, anonymous: anonymous)
-                } catch {
-                    guard await isWorthAsking(after: error), !Task.isCancelled, current?.id == track.id else { throw error }
-                    stream = try await self.stream(for: track.id, anonymous: anonymous)
-                }
+                var stream = try await address(of: track, anonymous: anonymous, resuming: resuming)
                 // Not yet on disk: played as HLS from the local server, out
                 // of its download, which starts now.
                 if !stream.url.isFileURL, (stream.size ?? 0) > 0,
@@ -617,29 +642,134 @@ final class Player {
                 currentKey = stream.key
                 AudioCache.setPlaying(stream.key)
                 AudioCache.describe(current ?? track, key: stream.key, from: playingSource)
-                start(stream, autoplay: autoplay, at: startAt)
+                // Paused by hand while it was waited for, it stays so.
+                start(stream, autoplay: isPlaying, at: startAt)
                 prefetchNext()
             } catch {
                 guard !Task.isCancelled, current?.id == track.id else { return }
-                // For want of the network: if it is gone (a plane's Wi-Fi,
-                // say), the cached songs play on, and no more wait like this.
-                if error.isNetworkFailure, !network.isOffline {
-                    _ = await network.verify()
-                    guard !Task.isCancelled, current?.id == track.id else { return }
-                }
-                failed(track, error)
+                cannotLoad(track, error, resuming: resuming)
             }
         }
     }
 
-    /// Whether a song's address is asked for once more, rather than the song
-    /// passed over: its request was lost on a network that works (a
-    /// connection gone stale in the background, a second without signal),
-    /// or the network was only gone for a moment.
-    private func isWorthAsking(after error: Error) async -> Bool {
-        let uncached = if case .notCached? = error as? MusicError { true } else { false }
-        guard uncached || error.isNetworkFailure else { return false }
-        return network.isOffline ? await network.comesBack() : await network.verify()
+    /// Where a song streams, asked for again while what fails is the network
+    /// or YouTube rather than the song, for half a minute. With no network
+    /// it is waited for a few seconds, the cached songs playing on after
+    /// that; as long as anything else if the song is `resuming`.
+    private func address(of track: Track, anonymous: Bool, resuming: Bool) async throws -> AudioStream {
+        let start = Date.now
+        let time = BackgroundTime()
+        defer { time.end() }
+        var attempt = 0
+        while true {
+            do {
+                return try await stream(for: track.id, anonymous: anonymous)
+            } catch {
+                try Task.checkCancellation()
+                let left = Patience.total - Date.now.timeIntervalSince(start)
+                // Is it the network that is gone (a plane's Wi-Fi, say)?
+                if error.isNetworkFailure, !network.isOffline { _ = await network.verify() }
+                let uncached = if case .notCached? = error as? MusicError { true } else { false }
+                if network.isOffline {
+                    guard left > 0, await network.comesBack(within: resuming ? left : 3, anyway: resuming) else { throw error }
+                } else {
+                    guard left > 0, uncached || error.isPassing else { throw error }
+                    Self.log("no address for \(track.id), asking again: \(error.logged)")
+                    try await Task.sleep(for: .seconds(Patience.wait(after: attempt)))
+                    attempt += 1
+                }
+                try Task.checkCancellation()
+            }
+        }
+    }
+
+    /// No address was to be had for a song. Only one that can't be played is
+    /// passed over for the next; for want of the network, the next is a
+    /// cached one.
+    private func cannotLoad(_ track: Track, _ error: Error, resuming: Bool) {
+        if network.isOffline, resuming {
+            leaveOffline()
+        } else if !network.isOffline, error.isPassing {
+            halt(error)
+        } else {
+            failed(track, error)
+        }
+    }
+
+    /// The song playing stopped coming in: its address expired or is of the
+    /// network left behind, or the server is in trouble. What came of it
+    /// plays on meanwhile, and it goes on coming from another address.
+    func downloadBroke(_ key: String, _ error: Error, cameSome: Bool) {
+        guard key == currentKey, let track = current, let item = player.currentItem else { return }
+        if cameSome { renewals = 0 }
+        renewals += 1
+        Self.log("\(track.id) stopped coming in, playing at \(Int(position))s, address \(renewals): \(error.logged)")
+        guard renewals <= Patience.addresses else { return halt(error) }
+        let nth = renewals, old = streams[key]
+        // One that never gave anything: another source is tried.
+        let anonymous = old?.fromAccount == true && !cameSome
+        forgetAddress(of: track.id)
+        renewTask?.cancel()
+        renewTask = Task {
+            do {
+                try await Task.sleep(for: .seconds(Patience.wait(beforeAddress: nth)))
+                let stream = try await address(of: track, anonymous: anonymous, resuming: true)
+                guard !Task.isCancelled, item === player.currentItem else { return }
+                if stream.key == key, let size = stream.size, size == old?.size {
+                    AudioDownload.shared(key).configure(stream)
+                } else {
+                    // Another encoding: played on in a new item.
+                    load(autoplay: isPlaying, startAt: position, anonymous: anonymous, resuming: true)
+                    renewals = nth
+                }
+            } catch {
+                guard !Task.isCancelled, item === player.currentItem else { return }
+                cannotLoad(track, error, resuming: true)
+            }
+        }
+    }
+
+    private func forgetAddress(of id: String) {
+        streams[AudioStream.cacheKey(id, hq: false)] = nil
+        streams[AudioStream.cacheKey(id, hq: true)] = nil
+    }
+
+    /// Some of the song was heard: it is stayed with if it breaks off.
+    private var isUnderWay: Bool { position > 1 }
+
+    /// Offline for longer than was waited, the song can't go on: the next
+    /// cached one plays, or with none, it stops where it is.
+    private func leaveOffline() {
+        guard isPlaying, QueueStep.next(after: index, count: queue.count, wraps: repeatMode == .all, playable: playableAt) != nil
+        else { return halt(MusicError.offline) }
+        Self.log("offline, leaves \(current?.id ?? "-") at \(Int(position))s for the next cached")
+        advance(auto: true, skipping: true)
+    }
+
+    /// Stops at the song, which the network or YouTube keeps from coming,
+    /// rather than go on as if it had ended: played again, it is loaded
+    /// again, from where it was.
+    private func halt(_ error: Error) {
+        guard let track = current else { return }
+        Self.log("stopped at \(track.id), \(Int(position))s, offline \(network.isOffline): \(error.logged)")
+        loadTask?.cancel()
+        renewTask?.cancel()
+        stallTask?.cancel()
+        statusObservation = nil
+        // Or it waits for an item to play, as if one were loading.
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        if let currentKey { AudioDownload.shared(currentKey).giveUp() }
+        currentKey = nil
+        seeking = nil
+        isLoading = false
+        isBuffering = false
+        isPlaying = false
+        errorMessage = network.isOffline
+            ? "网络不可用，先停在《\(track.title)》，联网后点播放继续"
+            : "暂时连不上 YouTube，先停在《\(track.title)》，点播放重试"
+        updateNowPlaying()
+        persist()
     }
 
     private func start(_ stream: AudioStream, autoplay: Bool, at startAt: TimeInterval) {
@@ -680,11 +810,7 @@ final class Player {
         isLoading = false
         isBuffering = false
         failures.failed(track.id, at: index)
-        #if DEBUG
-        let e = error as NSError
-        let under = (e.userInfo[NSUnderlyingErrorKey] as? NSError).map { " under \($0.domain) \($0.code)" } ?? ""
-        Self.log("failed \(track.id) at \(index), \(failures.count) in a row, playing \(isPlaying) offline \(network.isOffline): \(e.domain) \(e.code)\(under)")
-        #endif
+        Self.log("failed \(track.id) at \(index), \(failures.count) in a row, playing \(isPlaying) offline \(network.isOffline): \(error.logged)")
         // Offline, a song not cached is passed over without a word, and
         // the next cached one plays: only a run of them stops the queue.
         let missing = if case .notCached? = error as? MusicError { true } else { false }
@@ -692,10 +818,14 @@ final class Player {
         errorMessage = passedOver ? MusicError.notCached.localizedDescription : "《\(track.title)》\(error.localizedDescription)"
         // A song that won't stream is skipped, but not endlessly.
         if isPlaying, failures.goesOn(upTo: passedOver ? 10 : 3), hasNext {
+            let why = errorMessage
             advance(auto: true, skipping: true)
+            // Said as the next one loads, which clears what was said before.
+            if !passedOver { errorMessage = why }
             return
         }
         isPlaying = false
+        player.pause()
         if !passedOver, let i = failures.goesBack(from: index, in: queue.map(\.id)) {
             statusObservation = nil
             player.replaceCurrentItem(with: nil)
@@ -709,38 +839,43 @@ final class Player {
         updateNowPlaying()
     }
 
-    /// An item that fails mid-way most often outlived its URL: the stream
-    /// is asked for again, once, and goes on where it was.
-    private func itemFailed(_ item: AVPlayerItem, _ error: Error?) {
-        guard item === player.currentItem, let track = current else { return }
-        #if DEBUG
-        Self.log("item failed \(track.id) at \(Int(position))s, retried \(retriedExpired) playing \(isPlaying): \((error as NSError?).map { "\($0.domain) \($0.code)" } ?? "-")")
-        #endif
+    /// An item that fails is loaded again, once, and goes on where it was:
+    /// its URL may have expired, or the local server been lost.
+    private func itemFailed(_ item: AVPlayerItem?, _ error: Error?) {
+        guard let item, item === player.currentItem, let track = current else { return }
+        // It may have stopped the player before saying so.
+        let wasPlaying = isPlaying || (stoppedItself && !interruption.isWaiting)
+        Self.log("item failed \(track.id) at \(Int(position))s, retried \(retriedExpired) playing \(wasPlaying): \(error?.logged ?? "-")")
         // It's the player that is broken, not the song.
         if (error as? AVError)?.code == .mediaServicesWereReset, !retriedExpired {
             mediaServicesReset()
             retriedExpired = true
             return
         }
-        // Offline, the rest of a song not all on disk can't come: the next
-        // cached one plays.
-        if network.isOffline, AudioCache.bestComplete(track.id) == nil {
-            failed(track, MusicError.notCached)
+        // Nor is it the song when the new player fails at once, the system's
+        // audio not being back yet: the song waits for it.
+        if isBrokenDown {
+            isPlaying = wasPlaying
+            isBuffering = wasPlaying
+            recoverTask?.cancel()
+            recoverTask = Task {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, item === player.currentItem else { return }
+                mediaServicesReset()
+            }
             return
         }
         // A signed URL may resolve but fail when the CDN serves it.
         // Spend the single retry on a different source in that case.
         let usedAccount = currentKey.flatMap { streams[$0] }?.fromAccount == true
-        streams[AudioStream.cacheKey(track.id, hq: false)] = nil
-        streams[AudioStream.cacheKey(track.id, hq: true)] = nil
+        forgetAddress(of: track.id)
         if !retriedExpired {
-            let at = position
-            let wasPlaying = isPlaying
-            load(autoplay: wasPlaying, startAt: at, anonymous: usedAccount)
+            load(autoplay: wasPlaying, startAt: position, anonymous: usedAccount, resuming: isUnderWay)
             retriedExpired = true
             return
         }
-        failed(track, error ?? MusicError.unavailable(nil))
+        isPlaying = wasPlaying
+        cannotLoad(track, error ?? MusicError.unavailable(nil), resuming: isUnderWay)
     }
 
     /// Quality determines which track to ask for, not whether to use
@@ -1005,9 +1140,7 @@ final class Player {
         if t.isFinite { position = t }
         // Run on into the silence after the song, whatever let it.
         if t.isFinite, SongEnd.isPast(t, duration: duration), player.timeControlStatus == .playing {
-            #if DEBUG
             Self.log("ran past the end \(current?.id ?? "") at \(Int(t))s of \(Int(duration))s, end set at \(player.currentItem?.forwardPlaybackEndTime.seconds ?? .nan)")
-            #endif
             itemEnded(player.currentItem)
             return
         }
@@ -1048,6 +1181,7 @@ final class Player {
         switch player.timeControlStatus {
         case .playing:
             stallTask?.cancel()
+            stoppedItself = false
             isPlaying = true
             isBuffering = false
         case .waitingToPlayAtSpecifiedRate:
@@ -1062,9 +1196,12 @@ final class Player {
             // Set to play, and waiting for the sound to come.
             isPlaying = true
             isBuffering = true
-            skipIfStalledOffline()
+            leaveIfStalledOffline()
         case .paused:
-            if isPlaying { interruption.playerStopped() }
+            if isPlaying {
+                interruption.playerStopped()
+                stoppedItself = true
+            }
             stallTask?.cancel()
             isBuffering = false
             isPlaying = false
@@ -1074,27 +1211,31 @@ final class Player {
         updateNowPlaying()
     }
 
-    /// Offline, a song not all on disk stops where its download did: a few
-    /// seconds on, still waiting, the next cached one plays.
-    private func skipIfStalledOffline() {
+    /// Offline, a song not all on disk stops where its download did. The
+    /// network, gone in a lift or a tunnel, is waited for; still waiting
+    /// half a minute on, or a few seconds if offline by choice, it is left.
+    private func leaveIfStalledOffline() {
         stallTask?.cancel()
         guard network.isOffline, let track = current, AudioCache.bestComplete(track.id) == nil else { return }
         stallTask = Task {
-            try? await Task.sleep(for: .seconds(3))
+            let time = BackgroundTime()
+            defer { time.end() }
+            try? await Task.sleep(for: .seconds(network.manualOffline ? 3 : Patience.total))
             guard !Task.isCancelled, current?.id == track.id, network.isOffline,
                   player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             else { return }
-            advance(auto: true, skipping: true)
+            leaveOffline()
         }
     }
 
-    /// Offline, a song stalled for want of the network is passed; back
-    /// online, the downloads go on, and the next song is fetched ahead.
+    /// Offline, a song stalled for want of the network is left in the end;
+    /// back online, the downloads go on, and the next song is fetched ahead.
     private func networkChanged() {
         WidgetPublisher.shared.playerChanged()
+        Self.log(network.isOffline ? "network gone" : "network back")
         if network.isOffline {
             cacheIndex.pauseGenreLookup()
-            if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { skipIfStalledOffline() }
+            if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { leaveIfStalledOffline() }
         } else {
             stallTask?.cancel()
             AudioDownload.resumeAll()
@@ -1109,6 +1250,7 @@ final class Player {
     private func itemEnded(_ item: AVPlayerItem?) {
         guard let item, item === player.currentItem, endedItem !== item else { return }
         endedItem = item
+        Self.log("ended \(current?.id ?? "-") at \(Int(position))s of \(Int(duration))s")
         advance(auto: true)
     }
 
@@ -1120,9 +1262,7 @@ final class Player {
         _ reason: AVAudioSession.InterruptionReason?,
         _ options: AVAudioSession.InterruptionOptions
     ) {
-        #if DEBUG
         Self.log("\(type == .began ? "began" : "ended") reason \(reason?.rawValue ?? 0) says to resume \(options.contains(.shouldResume)) playing \(isPlaying)")
-        #endif
         switch type {
         case .began:
             // What it played on went away: not for something else to play.
@@ -1142,9 +1282,7 @@ final class Player {
     private func goOn() -> Bool {
         guard interruption.isWaiting else { return true }
         guard activateSession() else { return false }
-        #if DEBUG
         Self.log("goes on")
-        #endif
         resume()
         return true
     }
@@ -1169,9 +1307,7 @@ final class Player {
                 quiet = AVAudioSession.sharedInstance().isOtherAudioPlaying ? 0 : quiet + 1
                 if quiet >= 2, goOn() { return }
             }
-            #if DEBUG
             Self.log("stopped looking, quiet \(quiet), waiting \(interruption.isWaiting)")
-            #endif
         }
     }
 
@@ -1188,19 +1324,22 @@ final class Player {
         interruptionTask = nil
     }
 
-    #if DEBUG
-    /// How music was cut off and went on, and what failed to play, into
-    /// Documents/playback.log: it happens on a phone, away from the debugger.
+    /// How music was cut off and went on, what failed to play and why the
+    /// song changed, into Documents/playback.log: it happens on a phone, away
+    /// from the debugger. Settings shares it.
     nonisolated static func log(_ line: String) {
+        #if DEBUG
+        print("[log] \(line)")
+        #endif
         logQueue.async {
-            let url = URL.documentsDirectory.appending(path: "playback.log")
+            let url = logURL
             var log = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
             log += "\(Date.now.formatted(.iso8601)) \(line)\n"
             try? log.suffix(40_000).write(to: url, atomically: true, encoding: .utf8)
         }
     }
+    nonisolated static let logURL = URL.documentsDirectory.appending(path: "playback.log")
     private nonisolated static let logQueue = DispatchQueue(label: "playback-log", qos: .utility)
-    #endif
 
     /// Whether the sound is the app's now.
     @discardableResult
@@ -1211,9 +1350,7 @@ final class Player {
             try session.setActive(true)
             return true
         } catch {
-            #if DEBUG
             if interruption.isWaiting { Self.log("no sound yet: \((error as NSError).code)") }
-            #endif
             return false
         }
     }
@@ -1312,6 +1449,10 @@ final class Player {
 
     /// Stops the sound as the system does when another app takes it.
     func debugCutOff() { player.pause() }
+
+    /// Fails the item playing, as the player does.
+    func debugFail(_ error: NSError) { itemFailed(player.currentItem, error) }
+    var debugHasItem: Bool { player.currentItem != nil }
     #endif
 
     // MARK: Persistence
@@ -1361,5 +1502,24 @@ final class Player {
         sourceIDs = Set(snap.sourceIDs ?? [])
         duration = current?.duration ?? 0
         updateNowPlaying()
+    }
+}
+
+/// Keeps the app running in the background while a song is waited for, as
+/// long as the system lets it: with no sound playing, it would be suspended.
+@MainActor
+final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
