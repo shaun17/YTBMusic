@@ -59,13 +59,14 @@ enum InnerTube {
         }
     }
 
-    /// Asks the visionOS client for a video's streams.
+    /// Asks the visionOS client for a video's streams, in English: only by
+    /// the words is a listener taken for a bot told from a song that can't
+    /// be played.
     static func player(_ videoID: String) async throws -> JNode {
         let body: [String: Any] = ["videoId": videoID, "contentCheckOk": true, "racyCheckOk": true]
         return try await post(URL(string: playerAPI)!, body) { vd in
-            let (hl, gl) = locale
             var client: [String: Any] = [
-                "clientName": visionName, "clientVersion": visionVersion, "hl": hl, "gl": gl,
+                "clientName": visionName, "clientVersion": visionVersion, "hl": "en", "gl": locale.gl,
                 "deviceMake": "Apple", "deviceModel": "RealityDevice14,1",
                 "osName": "visionOS", "osVersion": "1.3.21O771",
             ]

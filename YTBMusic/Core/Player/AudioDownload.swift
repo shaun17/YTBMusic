@@ -20,7 +20,17 @@ final class AudioDownload: @unchecked Sendable {
     let queue: DispatchQueue
 
     private(set) var size: Int64 = 0
-    private(set) var error: Error?
+    /// Why the song stopped coming in: the player, told, finds it another
+    /// address, and reads wait for it till then.
+    private(set) var error: Error? {
+        didSet {
+            guard oldValue == nil, let error else { return }
+            let (key, came) = (id, came)
+            Task { @MainActor in Player.shared.downloadBroke(key, error, cameSome: came) }
+        }
+    }
+    /// Something came from the address it has now.
+    private var came = false
     private var have: [Bool] = []
     private var file: FileHandle?
     private var url: URL?
@@ -127,6 +137,7 @@ final class AudioDownload: @unchecked Sendable {
             url = stream.url
             directURL = nil
             error = nil
+            came = false
             retries = [:]
             backoff = 0
             resumeAt = nil
@@ -218,16 +229,24 @@ final class AudioDownload: @unchecked Sendable {
     var isComplete: Bool { !have.isEmpty && !have.contains(false) }
 
     /// Hands over the bytes from offset, as many as length (fewer at the
-    /// song's end), once they have all come: nil if the download fails.
+    /// song's end), once they have all come: nil if the song is given up.
+    /// A read failed would stop the player for good, though the song went on
+    /// coming a moment later.
     func whenAvailable(from offset: Int64, length: Int, _ done: @escaping (Data?) -> Void) {
         if let data = exactly(from: offset, length: length) {
             return done(data)
         }
-        if error != nil {
-            return done(nil)
-        }
         waiters.append((offset, length, done))
         want(offset: offset)
+    }
+
+    /// The player stopped waiting for the song: so do its reads.
+    func giveUp() {
+        queue.async { [self] in
+            let waiting = waiters
+            waiters = []
+            for w in waiting { w.done(nil) }
+        }
     }
 
     private func exactly(from offset: Int64, length: Int) -> Data? {
@@ -239,13 +258,10 @@ final class AudioDownload: @unchecked Sendable {
 
     private func serveWaiters() {
         guard !waiters.isEmpty else { return }
-        let failed = error != nil
         var still: [(from: Int64, length: Int, done: (Data?) -> Void)] = []
         for w in waiters {
             if let data = exactly(from: w.from, length: w.length) {
                 w.done(data)
-            } else if failed {
-                w.done(nil)
             } else {
                 still.append(w)
             }
@@ -265,6 +281,12 @@ final class AudioDownload: @unchecked Sendable {
         if let resumeAt, resumeAt > .now() { return }
         resumeAt = nil
         while inFlight.count < 2, let c = nextChunk() { fetch(c) }
+    }
+
+    /// Asks for nothing more till then.
+    private func pump(in seconds: TimeInterval) {
+        resumeAt = .now() + seconds
+        queue.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.pump() }
     }
 
     private func nextChunk() -> Int? {
@@ -287,18 +309,28 @@ final class AudioDownload: @unchecked Sendable {
         req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         inFlight.insert(c)
         let asked = generation
+        let source = url
+        #if DEBUG
+        if let (seconds, resp, err) = DebugFaults.audioFailure(chunk: c, base) {
+            queue.asyncAfter(deadline: .now() + seconds) { [weak self] in
+                guard let self, asked == self.generation else { return }
+                self.finished(c, start: start, length: end - start + 1, nil, resp, err, from: source)
+            }
+            return
+        }
+        #endif
         let task = Self.session.dataTask(with: req) { [weak self] data, resp, err in
             guard let self else { return }
             self.queue.async {
                 guard asked == self.generation else { return }
-                self.finished(c, start: start, length: end - start + 1, data, resp as? HTTPURLResponse, err)
+                self.finished(c, start: start, length: end - start + 1, data, resp as? HTTPURLResponse, err, from: source)
             }
         }
         task.priority = c == cursor ? URLSessionTask.highPriority : URLSessionTask.defaultPriority
         task.resume()
     }
 
-    private func finished(_ c: Int, start: Int64, length: Int64, _ data: Data?, _ resp: HTTPURLResponse?, _ err: Error?) {
+    private func finished(_ c: Int, start: Int64, length: Int64, _ data: Data?, _ resp: HTTPURLResponse?, _ err: Error?, from source: URL?) {
         inFlight.remove(c)
         guard file != nil else { return }
         let status = resp?.statusCode ?? 0
@@ -309,6 +341,7 @@ final class AudioDownload: @unchecked Sendable {
             // Not written (the disk full, say), it didn't come: `error` is set.
             if write(data, at: start) {
                 have[c] = true
+                came = true
                 retries[c] = nil
                 backoff = 0
                 saveMeta()
@@ -318,30 +351,35 @@ final class AudioDownload: @unchecked Sendable {
             // The whole of it, the range ignored.
             if write(data, at: 0) {
                 have = Array(repeating: true, count: have.count)
+                came = true
                 saveMeta()
                 completed()
             }
+        } else if source != url {
+            // Asked of an address replaced meanwhile: asked again of the new.
         } else if foreign || err?.isNetworkFailure == true {
             // The network, not the song: asked again in a while, or once the
             // network is back, the tries not counted.
             AppNetwork.report(foreign ? MusicError.captive : err ?? MusicError.captive)
             directURL = nil
             backoff = min(max(backoff * 2, 1), 8)
-            resumeAt = .now() + backoff
-            queue.asyncAfter(deadline: .now() + backoff) { [weak self] in self?.pump() }
+            pump(in: backoff)
         } else if status == 403 || status == 410 {
-            // The URL expired: the player asks for another.
-            error = MusicError.unavailable("音频地址已过期")
+            // The URL expired, or was another network's: the player asks
+            // for another.
+            error = MusicError.http(status, nil)
         } else {
-            retries[c, default: 0] += 1
+            // The server's trouble: asked again a few times over some
+            // seconds, then of another address.
+            let tries = retries[c, default: 0]
+            retries[c] = tries + 1
             directURL = nil
-            if retries[c, default: 0] > 3 {
+            if tries < 4 {
+                pump(in: Patience.wait(after: tries))
+            } else {
                 error = err ?? MusicError.http(status, nil)
             }
         }
-        #if DEBUG
-        if error != nil { print("[dl] \(id) chunk \(c) status \(status) \(error.map { "\($0)" } ?? "")") }
-        #endif
         notify()
         pump()
     }

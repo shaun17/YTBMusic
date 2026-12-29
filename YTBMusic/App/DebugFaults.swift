@@ -12,6 +12,12 @@ enum DebugFaults {
     private static let refuseVisitor = Mutex(ProcessInfo.processInfo.arguments.contains("-refuseVisitorOnce"))
 
     static func playerFailure(signed: Bool) -> (Int, String)? {
+        let code: Int? = refusals.withLock { r in
+            guard r.left > 0 else { return nil }
+            r.left -= 1
+            return r.code
+        }
+        if let code { return (code, "UNAVAILABLE") }
         if signed {
             return ProcessInfo.processInfo.arguments.contains("-rejectAccountPlayer") ? (500, "INTERNAL") : nil
         }
@@ -19,6 +25,24 @@ enum DebugFaults {
             guard refuse else { return nil }
             refuse = false
             return (400, "FAILED_PRECONDITION")
+        }
+    }
+
+    /// The next requests for a song's address answered with an HTTP status.
+    private static let refusals = Mutex<(code: Int, left: Int)>((0, 0))
+    static func refusePlayer(_ code: Int, times: Int) { refusals.withLock { $0 = (code, times) } }
+
+    /// What a song's bytes meet past its first megabyte, a minute in.
+    enum AudioFault { case none, status(Int), lost }
+    private static let audioFault = Mutex(AudioFault.none)
+    static func breakAudio(_ f: AudioFault) { audioFault.withLock { $0 = f } }
+
+    static func audioFailure(chunk c: Int, _ url: URL) -> (after: TimeInterval, HTTPURLResponse?, Error?)? {
+        guard c >= 2 else { return nil }
+        switch audioFault.withLock({ $0 }) {
+        case .none: return nil
+        case .status(let code): return (0.1, HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil), nil)
+        case .lost: return (0.1, nil, URLError(.networkConnectionLost))
         }
     }
 

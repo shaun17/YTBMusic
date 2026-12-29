@@ -9,7 +9,8 @@ import UIKit
 /// `playlist:<id>`, `channel:<mood or genre>`, `tab:library`, `tab:cached`,
 /// `tab:settings`, `charts:US,JP`, `login:google`, `offline:<videoId>`,
 /// `playtest:<country>`, `skiptest:<country>`, `sources:<country>`,
-/// `interrupttest:<videoId>`, `deadtest:<country>`, `energytest:<seconds>`.
+/// `interrupttest:<videoId>`, `deadtest:<country>`, `energytest:<seconds>`,
+/// `breaktest:<load, mid, offline, down or audio>`.
 /// Playback is muted.
 @MainActor
 enum DebugScene {
@@ -123,6 +124,156 @@ enum DebugScene {
         }
         player.pause()
         print("[deadtest] done")
+    }
+
+    /// Trouble that passes, and some that doesn't, as a song loads or a
+    /// minute into it: it is to be stayed with, and go on where it was. Only
+    /// a song that can't be played, or no network for long with a cached one
+    /// to play, may change it. `-patience <seconds>` hurries the long ones.
+    private static func troubles(_ player: Player, _ which: String) async {
+        let index = AudioCacheIndex.shared, network = AppNetwork.shared
+        while !index.isLoaded { try? await Task.sleep(for: .milliseconds(100)) }
+        guard let chart = try? await YTMusic.charts(in: "US").first,
+              let page = try? await YTMusic.playlist(chart.id) else { print("[breaktest] no chart"); return }
+        var fresh = page.tracks.filter { !$0.unplayable && !index.isCached($0.id) && ($0.duration ?? 0) > 120 }[...]
+        // Its own requests would meet the faults meant for the song's.
+        let autoplay = player.autoplay
+        player.autoplay = false
+        func three() -> [Track] {
+            defer { fresh = fresh.dropFirst(3) }
+            return Array(fresh.prefix(3))
+        }
+        func waits(_ seconds: Double, for done: () -> Bool) async -> Bool {
+            let start = Date.now
+            while Date.now.timeIntervalSince(start) < seconds {
+                if done() { return true }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return done()
+        }
+        func heard(_ i: Int, past t: Double) -> Bool {
+            player.index == i && player.isPlaying && !player.isBuffering && player.position > t
+        }
+        func heal() {
+            DebugFaults.breakAudio(.none)
+            DebugFaults.refusePlayer(0, times: 0)
+            DebugFaults.arm(requests: 0, probes: 0)
+            if !network.systemOnline { network.debugPath(true) }
+        }
+        /// Sees whether it comes to what it should, by way of which songs.
+        func see(_ name: String, within seconds: Double, through songs: [Int], _ done: @escaping () -> Bool) async {
+            let start = Date.now
+            var went = [player.index], silent = 0.0, last = start
+            let ok = await waits(seconds) {
+                if went.last != player.index { went.append(player.index) }
+                if !player.isPlaying || player.isBuffering { silent += Date.now.timeIntervalSince(last) }
+                last = .now
+                return done()
+            }
+            print("[breaktest] \(ok && went == songs ? "GREEN" : "RED  ") \(name): songs \(went), at \(Int(player.position))s after \(String(format: "%.1f", Date.now.timeIntervalSince(start)))s, \(String(format: "%.1f", silent))s silent, playing \(player.isPlaying), note \(player.errorMessage ?? "-")")
+        }
+        /// The first song heard, then the second asked for in a bad moment.
+        func asks(_ tracks: [Track], _ breaks: () -> Void) async {
+            player.play(tracks)
+            _ = await waits(15) { heard(0, past: 0.3) }
+            breaks()
+            player.next()
+        }
+        /// Heard from shortly before where its bytes stop coming.
+        func nears(_ tracks: [Track], _ fault: DebugFaults.AudioFault) async {
+            DebugFaults.breakAudio(fault)
+            player.play(tracks)
+            _ = await waits(15) { heard(0, past: 0.3) }
+            player.seek(to: 52)
+        }
+        func after(_ seconds: Double, _ f: @escaping @MainActor () -> Void) {
+            Task { try? await Task.sleep(for: .seconds(seconds)); f() }
+        }
+        // For a while: it is not to start waiting again by itself.
+        var since: Date?
+        func stopped() -> Bool {
+            guard !player.isPlaying, !player.isBuffering else { since = nil; return false }
+            since = since ?? .now
+            return Date.now.timeIntervalSince(since!) > 2
+        }
+        switch which {
+        case "load":
+            await asks(three()) { DebugFaults.refusePlayer(500, times: 2) }
+            await see("address answers 500 twice", within: 12, through: [1]) { heard(1, past: 0.5) }
+            await asks(three()) { DebugFaults.refusePlayer(429, times: 1) }
+            await see("address answers 429 once", within: 12, through: [1]) { heard(1, past: 0.5) }
+            await asks(three()) { DebugFaults.arm(requests: 3, probes: 0) }
+            await see("address times out three times, network fine", within: 12, through: [1]) { heard(1, past: 0.5) }
+            var tracks = three()
+            tracks[1] = Track(id: "neverPlay01", title: "放不了的歌")
+            await asks(tracks) {}
+            await see("song that can't be played", within: 12, through: [1, 2]) { heard(2, past: 0.5) }
+            await asks(three()) { DebugFaults.refusePlayer(503, times: 99) }
+            await see("address answers 503 for good", within: Patience.total + 12, through: [1], stopped)
+            heal()
+            player.resume()
+            await see("then played by hand", within: 12, through: [1]) { heard(1, past: 0.5) }
+        case "mid":
+            await nears(three(), .status(403))
+            DebugFaults.refusePlayer(500, times: 1)
+            after(1) { DebugFaults.breakAudio(.none) }
+            await see("bytes refused with 403, a new address answers 500 once", within: 30, through: [0]) { heard(0, past: 67) }
+            await nears(three(), .status(500))
+            after(10) { DebugFaults.breakAudio(.none) }
+            await see("bytes answer 500 for 10 s", within: 40, through: [0]) { heard(0, past: 67) }
+            await nears(three(), .lost)
+            network.debugPath(false)
+            after(12) { heal() }
+            await see("no network for 12 s", within: 40, through: [0]) { heard(0, past: 67) }
+        case "offline":
+            var tracks = three()
+            if let cached = index.tracks.first {
+                tracks[1] = cached
+            } else {
+                player.play([tracks[1]])
+                _ = await waits(60) { index.isCached(tracks[1].id) }
+            }
+            print("[breaktest] next song cached: \(index.isCached(tracks[1].id))")
+            await nears(tracks, .lost)
+            network.debugPath(false)
+            await see("no network for good, next song cached", within: Patience.total + 25, through: [0, 1]) { heard(1, past: 0.5) }
+            heal()
+            tracks = three()
+            await nears(tracks, .lost)
+            network.debugPath(false)
+            await see("no network for good, nothing cached", within: Patience.total + 25, through: [0]) { stopped() && player.position > 55 }
+            heal()
+            player.resume()
+            await see("then played by hand", within: 25, through: [0]) { heard(0, past: 67) }
+        case "audio":
+            // As a phone logged it: the item fails for the system's audio
+            // breaking down, and the one after it at once, before the system
+            // says that it is back.
+            for told in [true, false] {
+                player.play(three())
+                _ = await waits(15) { heard(0, past: 0.3) }
+                player.seek(to: 20)
+                _ = await waits(15) { heard(0, past: 21) }
+                player.debugFail(NSError(domain: AVFoundationErrorDomain, code: AVError.Code.mediaServicesWereReset.rawValue))
+                _ = await waits(5) { player.debugHasItem }
+                player.debugFail(NSError(domain: AVFoundationErrorDomain, code: AVError.Code.unknown.rawValue,
+                                         userInfo: [NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: -19221)]))
+                if told {
+                    after(1) { NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil) }
+                }
+                await see("system's audio broke down, \(told ? "said to be back" : "nothing said")", within: 15, through: [0]) { heard(0, past: 23) }
+            }
+        default:
+            await nears(three(), .status(500))
+            await see("bytes answer 500 for good", within: Patience.total * 2 + 45, through: [0]) { stopped() && player.position > 55 }
+            heal()
+            player.resume()
+            await see("then played by hand", within: 25, through: [0]) { heard(0, past: 67) }
+        }
+        heal()
+        player.pause()
+        player.autoplay = autoplay
+        print("[breaktest] done")
     }
 
     /// What the system has on this process's account so far: CPU seconds,
@@ -284,6 +435,12 @@ enum DebugScene {
             // played on once the local server is gone or no audio comes.
             // With `-real`, after the app was really suspended.
             Task { await breakages(player, value) }
+        case "breaktest":
+            // `breaktest:load`, `mid`, `offline`, `down` or `audio`: songs of
+            // the US's first chart not cached, in trouble as they load, a
+            // minute in, with no network for good, with no server, and as
+            // the system's audio breaks down.
+            Task { await troubles(player, value) }
         case "playtest":
             // `playtest:<country>`: the songs of its first chart not cached,
             // played one by one: which are heard, and how the network was

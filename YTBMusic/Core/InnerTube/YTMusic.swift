@@ -425,17 +425,19 @@ enum YTMusic {
     /// the visionOS client gives anyone as a plain URL.
     static func anonymousStream(_ videoID: String) async throws -> AudioStream {
         var resp = try await InnerTube.player(videoID)
-        var status = resp["playabilityStatus", "status"].str
-        if status == "LOGIN_REQUIRED" {
-            // "Sign in to confirm you're not a bot": not the song's fault;
-            // the next try comes as another visitor.
+        var (status, reason) = playability(resp)
+        if status == "LOGIN_REQUIRED" || takesForBot(reason) {
+            // Not the song's fault, most often: the next try comes as
+            // another visitor.
             await Visitor.shared.drop()
             resp = try await InnerTube.player(videoID)
-            status = resp["playabilityStatus", "status"].str
+            (status, reason) = playability(resp)
         }
         guard status == "OK" else {
-            let ps = resp["playabilityStatus"]
-            let reason = ps["reason"].string ?? ps["errorScreen", "playerErrorMessageRenderer", "reason"].text
+            if takesForBot(reason) {
+                await Visitor.shared.drop()
+                throw MusicError.tryAgain
+            }
             throw MusicError.unavailable(reason.isEmpty ? nil : reason)
         }
         let formats = resp["streamingData", "adaptiveFormats"].array
@@ -445,6 +447,16 @@ enum YTMusic {
 
         return audioStream(videoID, url: url, format: f, response: resp, high: false)
     }
+
+    /// Whether a video plays, and why it doesn't.
+    private static func playability(_ resp: JNode) -> (status: String, reason: String) {
+        let ps = resp["playabilityStatus"]
+        return (ps["status"].str, ps["reason"].string ?? ps["errorScreen", "playerErrorMessageRenderer", "reason"].text)
+    }
+
+    /// "Sign in to confirm you're not a bot", which comes as LOGIN_REQUIRED
+    /// or UNPLAYABLE, as a song for adults or a private one does too.
+    static func takesForBot(_ reason: String) -> Bool { reason.contains("not a bot") }
 
     static func accountStream(_ videoID: String, high: Bool) async throws -> (stream: AudioStream, issue: PremiumError?) {
         guard Auth.shared.isSignedIn else { throw PremiumError.signedOut }

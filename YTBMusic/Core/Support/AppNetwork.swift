@@ -46,9 +46,10 @@ final class AppNetwork {
         !manualOffline && isOffline && offlineSince.map { Date.now.timeIntervalSince($0) < 10 } ?? false
     }
 
-    /// Whether the network, just gone, is back in a few seconds.
-    func comesBack(within seconds: Double = 3) async -> Bool {
-        guard justWentOffline else { return !isOffline }
+    /// Whether the network, just gone, is back in a few seconds; `anyway`,
+    /// however long ago it went, unless by choice.
+    func comesBack(within seconds: Double = 3, anyway: Bool = false) async -> Bool {
+        guard justWentOffline || (anyway && !manualOffline) else { return !isOffline }
         for _ in 0..<Int(seconds * 5) where isOffline && !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(200))
         }

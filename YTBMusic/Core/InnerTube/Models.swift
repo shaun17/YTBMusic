@@ -289,6 +289,8 @@ enum MusicError: LocalizedError {
     case notFound
     case http(Int, String?)
     case empty
+    /// YouTube takes the listener for a bot, for now: not the song's fault.
+    case tryAgain
     /// Not asked: the app is offline.
     case offline
     /// A Wi-Fi's sign-in page came back in place of the answer.
@@ -302,6 +304,7 @@ enum MusicError: LocalizedError {
         case .notFound: "没有找到内容"
         case .http(let code, let message): message.map { "请求失败（\(code)）：\($0)" } ?? "请求失败（\(code)）"
         case .empty: "这里什么都没有"
+        case .tryAgain: "YouTube 暂时不给播放，请稍后再试"
         case .offline: "现在离线，联网后再试"
         case .captive: "这个 Wi-Fi 需要先登录认证"
         case .notCached: "这首还没有缓存，联网后才能播放"

@@ -288,6 +288,10 @@ struct SettingsView: View {
                     LabeledContent("歌词", value: "LRCLib · YouTube Music")
                     LabeledContent("许可证", value: "AGPL-3.0")
                     Link("源代码", destination: URL(string: "https://github.com/shaun17/YTBMusic")!)
+                    // Why songs broke off or were passed over, to look into.
+                    if FileManager.default.fileExists(atPath: Player.logURL.path) {
+                        ShareLink("导出播放日志", item: Player.logURL)
+                    }
                 } footer: {
                     Text("本应用以 AGPL-3.0 开源，参考 ytb-music（AGPL-3.0）实现。256k 音轨的地址用 yt-dlp/ejs（Unlicense，内含 meriyah、astring）解出。本应用与 YouTube、Google 无关，音乐版权归各权利人所有。")
                 }
