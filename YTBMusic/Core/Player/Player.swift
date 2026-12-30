@@ -237,6 +237,8 @@ final class Player {
     @ObservationIgnored private var startedAt: TimeInterval = 0
     /// The item whose end was acted on, so its end isn't acted on twice.
     @ObservationIgnored private weak var endedItem: AVPlayerItem?
+    /// Where the song playing was cut short, and loaded again from.
+    @ObservationIgnored private var cutShortAt: TimeInterval?
     @ObservationIgnored private var artworkTrackID: String?
     /// The song whose play was told to YouTube, once per time it starts.
     @ObservationIgnored private var reportedPlay = false
@@ -595,6 +597,7 @@ final class Player {
         stallTask?.cancel()
         renewTask?.cancel()
         renewals = 0
+        cutShortAt = nil
         stoppedItself = false
         advancesOnRadio = false
         currentKey = nil
@@ -1250,6 +1253,14 @@ final class Player {
     private func itemEnded(_ item: AVPlayerItem?) {
         guard let item, item === player.currentItem, endedItem !== item else { return }
         endedItem = item
+        // While the progress bar is dragged, `position` stands still.
+        let at = max(position, item.currentTime().seconds)
+        if SongEnd.isEarly(at, duration: duration, before: cutShortAt) {
+            Self.log("cut short \(current?.id ?? "-") at \(Int(at))s of \(Int(duration))s, goes on from there")
+            load(autoplay: true, startAt: at, resuming: true)
+            cutShortAt = at
+            return
+        }
         Self.log("ended \(current?.id ?? "-") at \(Int(position))s of \(Int(duration))s")
         advance(auto: true)
     }

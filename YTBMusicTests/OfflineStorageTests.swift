@@ -39,6 +39,20 @@ struct EvictionTests {
     }
 }
 
+/// Which downloads are let go once there are a dozen.
+struct DownloadRegistryTests {
+    /// A song idle between two reads was let go as it played: its next read
+    /// found nothing, and the queue went on to the next song.
+    @Test func theSongPlayingIsKept() {
+        AudioCache.setPlaying("playing")
+        defer { AudioCache.setPlaying(nil) }
+        let playing = AudioDownload.shared("playing"), idle = AudioDownload.shared("idle0")
+        for i in 1..<20 { _ = AudioDownload.shared("idle\(i)") }
+        #expect(AudioDownload.shared("playing") === playing)
+        #expect(AudioDownload.shared("idle0") !== idle)
+    }
+}
+
 /// One copy of a cover, whatever size it is asked at.
 struct ArtworkKeyTests {
     @Test func googleusercontentSizesShareAKey() {

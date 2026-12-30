@@ -22,4 +22,16 @@ struct SongEndTests {
         #expect(!SongEnd.isPast(214, duration: 213))
         #expect(!SongEnd.isPast(500, duration: 0))
     }
+
+    /// Songs were skipped 30 seconds in: AVPlayer said they had ended, a
+    /// piece of them having been refused it.
+    @Test func cutShort() {
+        #expect(SongEnd.isEarly(29.9, duration: 220.7, before: nil))
+        // Loaded again, and cut short further on.
+        #expect(SongEnd.isEarly(90, duration: 220.7, before: 29.9))
+        // Loaded again, it ends there: so it does.
+        #expect(!SongEnd.isEarly(30.1, duration: 220.7, before: 29.9))
+        #expect(!SongEnd.isEarly(219.8, duration: 220.7, before: nil))
+        #expect(!SongEnd.isEarly(29.9, duration: 0, before: nil))
+    }
 }

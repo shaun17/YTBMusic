@@ -10,7 +10,7 @@ import UIKit
 /// `tab:settings`, `charts:US,JP`, `login:google`, `offline:<videoId>`,
 /// `playtest:<country>`, `skiptest:<country>`, `sources:<country>`,
 /// `interrupttest:<videoId>`, `deadtest:<country>`, `energytest:<seconds>`,
-/// `breaktest:<load, mid, offline, down or audio>`.
+/// `breaktest:<load, mid, offline, down, crowd, refused or audio>`.
 /// Playback is muted.
 @MainActor
 enum DebugScene {
@@ -245,6 +245,28 @@ enum DebugScene {
             heal()
             player.resume()
             await see("then played by hand", within: 25, through: [0]) { heard(0, past: 67) }
+        case "crowd":
+            // A dozen songs on, the downloads done with are let go: not the
+            // one the player still reads, nothing coming in for it.
+            func crowd() { for i in 0..<13 { _ = AudioDownload.shared("idle\(i)") } }
+            let tracks = three()
+            player.play(tracks)
+            // Long enough for the next song's start to be fetched ahead.
+            _ = await waits(20) { heard(0, past: 10) }
+            player.next()
+            _ = await waits(15) { heard(1, past: 2) }
+            print("[breaktest] all on disk: \(AudioCache.bestComplete(tracks[1].id) != nil)")
+            crowd()
+            await see("others let go, only the song's start on disk", within: 90, through: [1]) { player.index != 1 || heard(1, past: 62) }
+        case "refused":
+            // Its reads find nothing: taken for its end by AVPlayer.
+            let tracks = three()
+            player.play(tracks)
+            _ = await waits(20) { heard(0, past: 10) }
+            player.next()
+            _ = await waits(15) { heard(1, past: 2) }
+            AudioCache.remove(tracks[1].id)
+            await see("taken out of the cache as it plays", within: 90, through: [1]) { player.index != 1 || heard(1, past: 33) }
         case "audio":
             // As a phone logged it: the item fails for the system's audio
             // breaking down, and the one after it at once, before the system
@@ -436,10 +458,11 @@ enum DebugScene {
             // With `-real`, after the app was really suspended.
             Task { await breakages(player, value) }
         case "breaktest":
-            // `breaktest:load`, `mid`, `offline`, `down` or `audio`: songs of
-            // the US's first chart not cached, in trouble as they load, a
-            // minute in, with no network for good, with no server, and as
-            // the system's audio breaks down.
+            // `breaktest:load`, `mid`, `offline`, `down`, `crowd`, `refused`
+            // or `audio`: songs of the US's first chart not cached, in
+            // trouble as they load, a minute in, with no network for good,
+            // with no server, a dozen songs on, with what is left of them
+            // refused, and as the system's audio breaks down.
             Task { await troubles(player, value) }
         case "playtest":
             // `playtest:<country>`: the songs of its first chart not cached,

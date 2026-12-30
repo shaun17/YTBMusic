@@ -18,4 +18,12 @@ enum SongEnd {
     static func isPast(_ position: TimeInterval, duration: TimeInterval) -> Bool {
         duration > 0 && position > duration + 1.5
     }
+
+    /// Whether a song said to have ended was only cut short: AVPlayer takes
+    /// a piece it is refused for the end. One that ended there `before`,
+    /// loaded again, ends there.
+    static func isEarly(_ position: TimeInterval, duration: TimeInterval, before: TimeInterval?) -> Bool {
+        guard duration > 0, position < duration - 5 else { return false }
+        return before.map { abs(position - $0) > 3 } ?? true
+    }
 }
