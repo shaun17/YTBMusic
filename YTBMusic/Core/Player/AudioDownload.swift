@@ -75,8 +75,11 @@ final class AudioDownload: @unchecked Sendable {
         lock.withLock {
             if let d = registry[id] { return d }
             if registry.count >= 12 {
-                // The idle ones go: their bytes are on disk.
-                for (key, d) in registry where d.queue.sync(execute: { d.listeners.isEmpty && d.inFlight.isEmpty && d.waiters.isEmpty }) {
+                // The idle ones go: their bytes are on disk. Not the one
+                // playing, idle between two reads of the player's: the next
+                // would find nothing, which AVPlayer takes for the song's end.
+                let playing = AudioCache.playingKey
+                for (key, d) in registry where key != playing && d.queue.sync(execute: { d.listeners.isEmpty && d.inFlight.isEmpty && d.waiters.isEmpty }) {
                     d.queue.async { d.closeFile() }
                     registry[key] = nil
                 }
@@ -506,6 +509,8 @@ enum AudioCache {
     static func setPlaying(_ key: String?) {
         playing.withLock { $0 = key }
     }
+
+    fileprivate static var playingKey: String? { playing.withLock { $0 } }
 
     /// A song all on disk, as the index lists it.
     struct Entry: Sendable {
